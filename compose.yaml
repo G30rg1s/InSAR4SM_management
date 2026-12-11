@@ -1,0 +1,56 @@
+services:
+
+  postgis:
+    image: postgis/postgis:17-3.7
+    container_name: insar4sm-postgis
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: insar4sm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Password required}
+
+    ports:
+      - "127.0.0.1:5432:5432"
+
+    volumes:
+      - postgis_data:/var/lib/postgresql/data
+      - ./docker/postgis/init.sql:/docker-entrypoint-initdb.d/20-init.sql:ro
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U insar4sm -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  management:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    image: insar4sm-management:latest
+    container_name: insar4sm-management
+    restart: unless-stopped
+
+    depends_on:
+      postgis:
+        condition: service_healthy
+
+    environment:
+      MANAGEMENT_DB_URL: jdbc:postgresql://postgis:5432/insar4sm_management
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Password required}
+      DOCKER_HOST: unix:///var/run/docker.sock
+      INSAR4SM_MANAGEMENT_STARTUP_TASK: ${STARTUP_TASK:-none}
+
+    ports:
+      - "127.0.0.1:8080:8080"
+
+    volumes:
+      - shared_data:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock
+
+volumes:
+  postgis_data:
+
+  shared_data:
+    name: insar4sm-shared-data
