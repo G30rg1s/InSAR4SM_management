@@ -1,0 +1,861 @@
+<section xmlns:th="http://www.thymeleaf.org" th:fragment="content" class="panel"
+           id="explorer"
+           hidden>
+
+    <div class="section-title">
+
+      <div>
+
+        <h2>AOI – SoilGrids</h2>
+
+        <p>
+          Geographic initialization, area selection
+          and local data acquisition.
+        </p>
+
+      </div>
+
+      <button class="secondary"
+              id="reset-map">
+        Europe view
+      </button>
+
+    </div>
+
+    <!-- ========================================== -->
+    <!-- COLLAPSIBLE GEOGRAPHIC INITIALIZATION       -->
+    <!-- ========================================== -->
+
+    <details class="card initialization-panel"
+             id="geographic-initialization">
+
+      <summary class="initialization-summary">
+
+        <div class="initialization-heading">
+
+                    <span class="eyebrow">
+                        01 / GEOGRAPHIC INITIALIZATION
+                    </span>
+
+          <h2>Geographic Initialization</h2>
+
+          <p id="initialization-summary-status"
+             class="small muted">
+            Checking geographic datasets…
+          </p>
+
+        </div>
+
+        <span class="collapse-chevron"
+              aria-hidden="true">
+                </span>
+
+      </summary>
+
+      <div class="initialization-content">
+
+        <div class="initialization-grid">
+
+          <!-- GISCO -->
+
+          <article class="dataset-card">
+
+            <div class="dataset-heading">
+
+              <div>
+
+                <h3>GISCO country boundaries</h3>
+
+                <p class="small muted">
+                  European administrative boundaries.
+                </p>
+
+              </div>
+
+              <span id="gisco-availability"
+                    class="availability-status">
+
+                                Checking…
+
+                            </span>
+
+            </div>
+
+            <div class="progress-container"
+                 data-progress-job="gisco-download">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="giscoDownload"
+                 data-stage-label="Download">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="giscoExtraction"
+                 data-stage-label="Extraction">
+            </div>
+
+            <button id="download-gisco"
+                    class="primary job-action"
+                    data-job="gisco"
+                    disabled>
+
+              Download GISCO
+
+            </button>
+
+          </article>
+
+          <!-- OSM -->
+
+          <article class="dataset-card">
+
+            <div class="dataset-heading">
+
+              <div>
+
+                <h3>OSM land polygons</h3>
+
+                <p class="small muted">
+                  Land geometry and coastline dataset.
+                </p>
+
+              </div>
+
+              <span id="osm-availability"
+                    class="availability-status">
+
+                                Checking…
+
+                            </span>
+
+            </div>
+
+            <div class="progress-container"
+                 data-progress-job="osm-download">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="osmDownload"
+                 data-stage-label="Download">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="osmExtraction"
+                 data-stage-label="Extraction">
+            </div>
+
+            <button id="download-osm"
+                    class="primary job-action"
+                    data-job="osm"
+                    disabled>
+
+              Download OSM
+
+            </button>
+
+          </article>
+
+          <!-- EUROPEAN GRID -->
+
+          <article class="dataset-card grid-dataset-card">
+
+            <div class="dataset-heading">
+
+              <div>
+
+                <h3>European AOI grid</h3>
+
+                <p class="small muted">
+                  Generate the 4 × 4 km grid
+                  and store it in PostGIS.
+                </p>
+
+              </div>
+
+              <span id="grid-availability"
+                    class="availability-status">
+
+                                Checking…
+
+                            </span>
+
+            </div>
+
+            <div class="dependency-note"
+                 id="grid-dependency-note">
+
+              Requires available GISCO
+              and OSM datasets.
+
+            </div>
+
+            <div class="progress-container"
+                 data-progress-job="grid-initialization">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="boundaryProcessing"
+                 data-stage-label="European boundary">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="landProcessing"
+                 data-stage-label="Land geometry processing">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="gridGeneration"
+                 data-stage-label="Grid generation">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="databaseStorage"
+                 data-stage-label="PostGIS storage">
+            </div>
+
+            <button id="initialize-grid"
+                    class="primary job-action"
+                    data-job="grid"
+                    disabled>
+
+              Initialize European Grid
+
+            </button>
+
+          </article>
+
+          <!-- ADMINISTRATIVE BOUNDARIES -->
+
+          <article class="dataset-card administrative-dataset-card">
+
+            <div class="dataset-heading">
+
+              <div>
+                <h3>Administrative Boundaries</h3>
+                <p class="small muted">
+                  Regional boundaries: GISCO NUTS 2024, ELSTAT 2021 and ONS 2024.
+                  Statistical subdivisions are not always legal administrative units.
+                  Available regional coverage only; no municipality-level GISCO selection.
+                </p>
+              </div>
+
+              <span id="administrative-availability"
+                    class="availability-status">
+                Checking…
+              </span>
+
+            </div>
+
+            <div class="dependency-note"
+                 id="administrative-dependency-note">
+              Requires available GISCO country boundaries.
+              Existing valid regional files are reused for corrective imports.
+              The European AOI grid is not required for this import.
+            </div>
+
+            <div class="progress-container"
+                 data-progress-job="administrative-boundaries">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="administrativeDownload"
+                 data-stage-label="GISCO and ELSTAT acquisition">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="nutsDownload"
+                 data-stage-label="NUTS - Download">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="nutsExtraction"
+                 data-stage-label="NUTS - Extraction">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="nutsImport"
+                 data-stage-label="NUTS - Processing and import">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="administrativeHierarchy"
+                 data-stage-label="GISCO hierarchy construction">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="elstatDownload"
+                 data-stage-label="ELSTAT - Download">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="elstatExtraction"
+                 data-stage-label="ELSTAT - Extraction">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="ukAdministrativeDownload"
+                 data-stage-label="ONS - Acquisition">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="ukCountriesDownload"
+                 data-stage-label="ONS countries - Download">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="ukCountriesExtraction"
+                 data-stage-label="ONS countries - Extraction">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="ukCountiesDownload"
+                 data-stage-label="ONS counties - Download">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="ukCountiesExtraction"
+                 data-stage-label="ONS counties - Extraction">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="ukAdministrativePreparation"
+                 data-stage-label="ONS - Preparation">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="ukCountriesImport"
+                 data-stage-label="ONS countries - Read">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="ukCountiesImport"
+                 data-stage-label="ONS counties - Read">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="elstatImport"
+                 data-stage-label="ELSTAT - Import">
+            </div>
+
+            <div class="stage-progress"
+                 data-stage-progress="ukAdministrativeStorage"
+                 data-stage-label="ONS - PostGIS storage">
+            </div>
+
+            <button id="download-administrative"
+                    class="primary job-action"
+                    data-job="administrative"
+                    aria-describedby="administrative-dependency-note"
+                    disabled>
+              Download Administrative Boundaries
+            </button>
+
+          </article>
+
+        </div>
+
+      </div>
+
+    </details>
+
+    <!-- ========================================== -->
+    <!-- GEOGRAPHIC SELECTION                       -->
+    <!-- ========================================== -->
+
+    <div class="explorer-layout">
+
+      <article class="card map-card">
+
+        <div class="section-title">
+
+          <div>
+
+                        <span class="eyebrow">
+                            02 / GEOGRAPHIC SELECTION
+                        </span>
+
+            <h2>European AOI map</h2>
+
+          </div>
+
+        </div>
+
+        <div class="toolbar map-toolbar">
+
+          <label>
+
+            Country
+
+            <select id="country"
+                    disabled>
+
+              <option value="">
+
+                All Europe — no automatic selection
+
+              </option>
+
+            </select>
+
+          </label>
+
+          <button id="clear-selection"
+                  class="secondary">
+
+            Clear selection
+
+          </button>
+
+        </div>
+
+        <!-- DYNAMIC ADMINISTRATIVE SELECTION -->
+
+        <div id="administrative-dropdowns"
+             class="toolbar map-toolbar administrative-dropdowns"
+             role="group"
+             aria-label="Imported geographic subdivisions"
+             aria-describedby="administrative-selection-status"
+             hidden>
+        </div>
+
+        <p id="administrative-selection-status"
+           class="small muted"
+           role="status"
+           aria-live="polite"
+           hidden>
+        </p>
+
+        <!-- DISPLAY MODE -->
+
+        <div class="map-display-toolbar">
+
+                    <span class="small muted">
+                        Display availability
+                    </span>
+
+          <div class="map-display-switch"
+               role="group"
+               aria-label="Map display mode">
+
+            <button class="map-mode active"
+                    data-map-mode="aoi"
+                    aria-pressed="true">
+
+              AOIs
+
+            </button>
+
+            <button class="map-mode"
+                    data-map-mode="soilgrids"
+                    aria-pressed="false">
+
+              SoilGrids
+
+            </button>
+
+            <button class="map-mode"
+                    data-map-mode="combined"
+                    aria-pressed="false">
+
+              Combined
+
+            </button>
+
+          </div>
+
+        </div>
+
+        <p class="muted small"
+           id="geography-status">
+
+          Checking geographic boundaries…
+
+        </p>
+
+        <div id="map"
+             aria-label="Interactive European AOI grid">
+        </div>
+
+        <!-- DYNAMIC MAP LEGEND -->
+
+        <div class="legend"
+             id="map-legend">
+
+                    <span data-legend-mode="always">
+
+                        <i class="swatch boundary"></i>
+
+                        Country boundary
+
+                    </span>
+
+          <span data-legend-mode="always">
+
+                        <i class="swatch administrative-boundary"></i>
+
+                        Imported subdivision boundary
+
+                    </span>
+
+          <span data-legend-mode="always">
+
+                        <i class="swatch not-downloaded"></i>
+
+                        Not downloaded
+
+                    </span>
+
+          <span data-legend-mode="aoi combined">
+
+                        <i class="swatch aoi-downloaded"></i>
+
+                        AOI downloaded
+
+                    </span>
+
+          <span data-legend-mode="soilgrids combined"
+                hidden>
+
+                        <i class="swatch soilgrids-downloaded"></i>
+
+                        SoilGrids downloaded
+
+                    </span>
+
+          <span data-legend-mode="combined"
+                hidden>
+
+                        <i class="swatch fully-downloaded"></i>
+
+                        Both downloaded
+
+                    </span>
+
+          <span data-legend-mode="always">
+
+                        <i class="swatch selected"></i>
+
+                        Selected
+
+                    </span>
+
+        </div>
+
+        <p id="map-status"
+           class="small muted"
+           role="status">
+
+          Zoom in to see individual 4 × 4 km cells.
+
+        </p>
+
+        <p class="small muted">
+
+          Boundaries: © EuroGeographics
+          for the administrative boundaries
+          (Eurostat/GISCO).
+
+          Land geometry: © OpenStreetMap contributors.
+
+          No external basemap.
+
+        </p>
+
+      </article>
+
+      <!-- ====================================== -->
+      <!-- SELECTION                              -->
+      <!-- ====================================== -->
+
+      <article class="card selection-card">
+
+                <span class="eyebrow">
+                    03 / SELECTED AREAS
+                </span>
+
+        <h2>Selection</h2>
+
+        <div class="selection-number"
+             id="selection-count">
+
+          0
+
+        </div>
+
+        <p class="muted">
+          Selected AOIs
+        </p>
+
+        <div class="kv">
+
+          <span>Grid area</span>
+
+          <strong id="selection-area">
+            0 km²
+          </strong>
+
+        </div>
+
+        <p id="selection-description"
+           class="small muted">
+
+          Click cells or select a country or an imported subdivision.
+
+        </p>
+
+        <div class="selected-list"
+             id="selection-list">
+        </div>
+
+        <hr>
+
+        <!-- SELECTED AOI DOWNLOAD -->
+
+        <div class="selection-operation">
+
+          <h3>AOI GeoJSON</h3>
+
+          <p class="small muted">
+
+            Export the selected AOI geometries
+            to the shared volume.
+
+          </p>
+
+          <button id="download-selected"
+                  class="primary job-action"
+                  data-job="aoi/selected"
+                  disabled>
+
+            Download Selected AOIs
+
+          </button>
+
+          <div class="progress-container"
+               data-progress-job="aoi-selected">
+          </div>
+
+        </div>
+
+        <hr>
+
+        <!-- SELECTED SOILGRIDS DOWNLOAD -->
+
+        <div class="selection-operation">
+
+          <h3>SoilGrids</h3>
+
+          <p class="small muted">
+
+            Download sand and clay GeoTIFFs
+            for the selected AOIs.
+
+          </p>
+
+          <button id="download-selected-soilgrids"
+                  class="primary job-action"
+                  data-job="soilgrids/selected"
+                  disabled>
+
+            Download Selected SoilGrids
+
+          </button>
+
+          <div class="progress-container"
+               data-progress-job="soilgrids-selected">
+          </div>
+
+        </div>
+
+        <hr>
+
+        <p class="small muted">
+
+          Existing valid files are reused automatically.
+
+          AOI and SoilGrids acquisition do not
+          require each other.
+
+        </p>
+
+      </article>
+
+    </div>
+
+    <!-- ========================================== -->
+    <!-- FULL EUROPEAN COVERAGE                     -->
+    <!-- ========================================== -->
+
+    <article class="card global-acquisition">
+
+      <div class="section-title">
+
+        <div>
+
+                    <span class="eyebrow">
+                        04 / FULL EUROPEAN COVERAGE
+                    </span>
+
+          <h2>Download All</h2>
+
+          <p>
+
+            Operations for the entire registered
+            European AOI grid, independently of
+            the current map selection.
+
+          </p>
+
+        </div>
+
+      </div>
+
+      <div class="global-download-grid">
+
+        <!-- ALL AOIs -->
+
+        <article class="download-card">
+
+          <h3>European AOI coverage</h3>
+
+          <p class="small muted">
+
+            Export every registered AOI
+            as a local GeoJSON file.
+
+          </p>
+
+          <div class="download-coverage">
+
+            <div class="kv">
+
+              <span>Available</span>
+
+              <strong id="all-aoi-available">
+                —
+              </strong>
+
+            </div>
+
+            <div class="kv">
+
+              <span>Missing</span>
+
+              <strong id="all-aoi-missing">
+                —
+              </strong>
+
+            </div>
+
+            <progress id="aoi-coverage-progress"
+                      max="1"
+                      value="0">
+            </progress>
+
+          </div>
+
+          <button id="download-all-aois"
+                  class="primary job-action"
+                  data-job="aoi/all"
+                  disabled>
+
+            Download All AOIs
+
+          </button>
+
+          <div class="progress-container"
+               data-progress-job="aoi-all">
+          </div>
+
+        </article>
+
+        <!-- ALL SOILGRIDS -->
+
+        <article class="download-card">
+
+          <h3>European SoilGrids coverage</h3>
+
+          <p class="small muted">
+
+            Download sand and clay datasets
+            for every registered AOI.
+
+          </p>
+
+          <div class="download-coverage">
+
+            <div class="kv">
+
+              <span>Available</span>
+
+              <strong id="all-soilgrids-available">
+                —
+              </strong>
+
+            </div>
+
+            <div class="kv">
+
+              <span>Missing</span>
+
+              <strong id="all-soilgrids-missing">
+                —
+              </strong>
+
+            </div>
+
+            <progress id="soilgrids-coverage-progress"
+                      max="1"
+                      value="0">
+            </progress>
+
+          </div>
+
+          <button id="download-all-soilgrids"
+                  class="primary job-action"
+                  data-job="soilgrids/all"
+                  disabled>
+
+            Download All SoilGrids
+
+          </button>
+
+          <div class="progress-container"
+               data-progress-job="soilgrids-all">
+          </div>
+
+        </article>
+
+      </div>
+
+      <p class="small muted">
+
+        Existing valid datasets are skipped.
+        Progress includes processed, downloaded,
+        skipped and failed AOIs.
+
+      </p>
+
+    </article>
+
+    <article class="card">
+
+      <h2>Managed by InSAR4SM</h2>
+
+      <p>
+
+        DEM · ERA5-Land · Sentinel-1 · NISAR
+
+      </p>
+
+      <p class="small muted">
+
+        These datasets will be acquired by the
+        scientific InSAR4SM workflow when required.
+
+      </p>
+
+    </article>
+
+  </section>

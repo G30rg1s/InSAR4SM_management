@@ -1,0 +1,238 @@
+<section xmlns:th="http://www.thymeleaf.org" th:fragment="content" class="panel"
+           id="overview">
+
+    <div class="section-title">
+
+      <div>
+
+        <h2>European AOI inventory</h2>
+
+        <p>
+          Data availability from the management database.
+        </p>
+
+      </div>
+
+      <button id="refresh-overview"
+              class="secondary">
+        Refresh
+      </button>
+
+    </div>
+
+    <div class="metrics">
+
+      <article class="metric">
+
+        <span>Registered AOIs</span>
+
+        <strong id="metric-total">—</strong>
+
+        <small>Grid cells in PostGIS</small>
+
+      </article>
+
+      <article class="metric">
+
+        <span>Downloaded AOIs</span>
+
+        <strong id="metric-prepared">—</strong>
+
+        <small>Available AOI GeoJSON files</small>
+
+      </article>
+
+      <article class="metric">
+
+        <span>Not yet downloaded</span>
+
+        <strong id="metric-unprepared">—</strong>
+
+        <small>Registered AOIs without GeoJSON</small>
+
+      </article>
+
+      <article class="metric">
+
+        <span>Downloaded SoilGrids</span>
+
+        <strong id="metric-soilgrids">—</strong>
+
+        <small>Available sand and clay datasets</small>
+
+      </article>
+
+      <article class="metric">
+
+        <span>Missing SoilGrids</span>
+
+        <strong id="metric-soilgrids-missing">—</strong>
+
+        <small>AOIs without complete SoilGrids</small>
+
+      </article>
+
+      <article class="metric">
+
+        <span>AOI + SoilGrids available</span>
+
+        <strong id="metric-fully-available">—</strong>
+
+        <small>Both local datasets available</small>
+
+      </article>
+
+      <article class="metric">
+
+        <span>Completed runs</span>
+
+        <strong>—</strong>
+
+        <small>Run tracking not connected</small>
+
+      </article>
+
+    </div>
+
+    <article class="card">
+
+      <div class="section-title">
+
+        <div>
+
+          <h2>Data availability by AOI</h2>
+
+          <p>
+            AOI and SoilGrids availability records.
+            Scientific data and results will be tracked
+            separately during execution.
+          </p>
+
+        </div>
+
+      </div>
+
+      <div class="toolbar">
+
+        <label>
+
+          AOI code
+
+          <input id="inventory-search"
+                 placeholder="Search AOI code"
+                 maxlength="100">
+
+        </label>
+
+        <label>
+
+          Availability
+
+          <select id="inventory-filter">
+
+            <option value="all">
+              All registered AOIs
+            </option>
+
+            <option value="prepared">
+              AOI downloaded
+            </option>
+
+            <option value="unprepared">
+              AOI not downloaded
+            </option>
+
+            <option value="soilgrids_downloaded">
+              SoilGrids downloaded
+            </option>
+
+            <option value="soilgrids_missing">
+              SoilGrids missing
+            </option>
+
+            <option value="fully_available">
+              AOI + SoilGrids available
+            </option>
+
+          </select>
+
+        </label>
+
+        <button id="inventory-apply"
+                class="secondary">
+          Apply
+        </button>
+
+      </div>
+
+      <div class="table-wrap">
+
+        <table>
+
+          <thead>
+
+          <tr>
+
+            <th>AOI</th>
+
+            <th>Location (lat, lon)</th>
+
+            <th>AOI file</th>
+
+            <th>SoilGrids</th>
+
+            <th>DEM</th>
+
+            <th>ERA5-Land</th>
+
+            <th>S1 / NISAR</th>
+
+            <th>Run</th>
+
+            <th>Results</th>
+
+            <th>Map</th>
+
+          </tr>
+
+          </thead>
+
+          <tbody id="inventory-body">
+
+          <tr>
+
+            <td colspan="10">
+              Loading inventory…
+            </td>
+
+          </tr>
+
+          </tbody>
+
+        </table>
+
+      </div>
+
+      <div class="pagination">
+
+        <button id="prev-page"
+                class="secondary"
+                disabled>
+          Previous
+        </button>
+
+        <span id="page-label">
+                    Page 1
+                </span>
+
+        <button id="next-page"
+                class="secondary"
+                disabled>
+          Next
+        </button>
+
+      </div>
+
+    </article>
+
+  </section>

@@ -1,0 +1,15 @@
+/* Numerical results tab */
+#results .toolbar > label { flex: 1 1 145px; min-width: 0; }
+#results .toolbar input:not([type="checkbox"]), #results .toolbar select { width: 100%; min-width: 0; }
+#results .toolbar label:has(input[type="checkbox"]) { flex: 0 1 auto; flex-direction: row; align-items: center; align-self: center; }
+#results input[type="checkbox"] { min-height: 0; width: 16px; height: 16px; accent-color: var(--accent); }
+#results #res-latest { font-size: 19px; }
+#results #res-body td:nth-child(n+5):nth-child(-n+10),
+#results #res-regions td:nth-child(n+5) { font-variant-numeric: tabular-nums; text-align: right; }
+#results #res-detail, #results #res-message { overflow-wrap: anywhere; }
+#results #res-detail + h3 { margin-top: 18px; }
+#results #res-regions td:nth-child(4) { white-space: normal; min-width: 120px; }
+@media (max-width: 720px) {
+    #results .toolbar > label { flex-basis: 100%; }
+    #results .section-title { flex-wrap: wrap; }
+}

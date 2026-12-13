@@ -1,0 +1,356 @@
+/* ================================================== */
+/* PROGRESS BARS - BASE                               */
+/* ================================================== */
+
+progress {
+    display: block;
+
+    width: 100%;
+    height: 8px;
+
+    border: none;
+    border-radius: 10px;
+
+    overflow: hidden;
+
+    background: #e6ecf0;
+
+    accent-color: var(--accent);
+}
+
+progress::-webkit-progress-bar {
+    background: #e6ecf0;
+    border-radius: 10px;
+}
+
+progress::-webkit-progress-value {
+    background: var(--accent);
+    border-radius: 10px;
+
+    transition: width 0.25s ease;
+}
+
+progress::-moz-progress-bar {
+    background: var(--accent);
+    border-radius: 10px;
+}
+
+progress:indeterminate {
+    accent-color: var(--accent);
+}
+
+#aoi-coverage-progress::-webkit-progress-value {
+    background: var(--prepared);
+}
+
+#aoi-coverage-progress::-moz-progress-bar {
+    background: var(--prepared);
+}
+
+#soilgrids-coverage-progress::-webkit-progress-value {
+    background: var(--soilgrids);
+}
+
+#soilgrids-coverage-progress::-moz-progress-bar {
+    background: var(--soilgrids);
+}
+
+/* ================================================== */
+/* JOB PROGRESS                                       */
+/* ================================================== */
+
+.progress-container {
+    min-width: 0;
+}
+
+.progress-container:empty,
+.stage-progress:empty {
+    display: none;
+}
+
+.job-progress-card {
+    background: #f8fafb;
+
+    border: 1px solid var(--line);
+    border-radius: 8px;
+
+    padding: 12px;
+
+    margin-top: 8px;
+
+    min-width: 0;
+}
+
+.job-progress-heading {
+    display: flex;
+
+    justify-content: space-between;
+    align-items: flex-start;
+
+    gap: 8px;
+}
+
+.job-progress-stage {
+    font-size: 12px;
+    font-weight: 650;
+
+    overflow-wrap: anywhere;
+}
+
+.job-progress-state {
+    background: #e9eef2;
+
+    border-radius: 5px;
+
+    padding: 3px 6px;
+
+    color: var(--muted);
+    font-size: 10px;
+    font-weight: 700;
+
+    white-space: nowrap;
+}
+
+.job-progress-state.running {
+    background: #e0edf7;
+    color: #286d94;
+}
+
+.job-progress-state.completed,
+.job-progress-state.skipped {
+    background: #e1f2e9;
+    color: #26714f;
+}
+
+.job-progress-state.failed {
+    background: #f8e1e1;
+    color: #a64242;
+}
+
+.job-progress-percentage {
+    font-size: 25px;
+    font-weight: 700;
+    line-height: 1.3;
+
+    margin: 9px 0;
+
+    font-variant-numeric: tabular-nums;
+}
+
+.job-progress-meter {
+    height: 9px;
+}
+
+.job-progress-count {
+    color: var(--muted);
+
+    font-size: 11px;
+    margin-top: 6px;
+
+    font-variant-numeric: tabular-nums;
+
+    overflow-wrap: anywhere;
+}
+
+.job-progress-statistics {
+    display: grid;
+
+    grid-template-columns:
+        repeat(3, minmax(0, 1fr));
+
+    gap: 8px;
+
+    border-top: 1px solid var(--line);
+
+    margin-top: 12px;
+    padding-top: 11px;
+}
+
+.progress-stat {
+    min-width: 0;
+}
+
+.progress-stat span,
+.job-counter span {
+    display: block;
+
+    font-size: 10px;
+    color: var(--muted);
+}
+
+.progress-stat strong,
+.job-counter strong {
+    display: block;
+
+    margin-top: 4px;
+
+    font-size: 12px;
+
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.job-progress-message {
+    margin: 11px 0 0;
+
+    font-size: 11px;
+
+    line-height: 1.6;
+
+    overflow-wrap: anywhere;
+}
+
+/* ================================================== */
+/* JOB RESULT COUNTERS                                */
+/* ================================================== */
+
+.job-result-counters {
+    display: grid;
+
+    grid-template-columns:
+        repeat(2, minmax(0, 1fr));
+
+    gap: 8px;
+
+    margin-top: 12px;
+}
+
+.job-counter {
+    background: white;
+
+    border: 1px solid var(--line);
+    border-radius: 6px;
+
+    padding: 8px;
+}
+
+[data-progress-field="downloaded"] {
+    color: var(--success);
+}
+
+[data-progress-field="skipped"] {
+    color: var(--muted);
+}
+
+[data-progress-field="failed"] {
+    color: var(--danger);
+}
+
+/* ================================================== */
+/* INDIVIDUAL STAGE PROGRESS                          */
+/* ================================================== */
+
+.stage-progress-card {
+    background: #ffffff;
+
+    border: 1px solid var(--line);
+    border-radius: 7px;
+
+    padding: 11px;
+}
+
+.stage-progress-heading {
+    display: flex;
+
+    justify-content: space-between;
+    align-items: flex-start;
+
+    gap: 12px;
+
+    margin-bottom: 8px;
+}
+
+.stage-progress-name {
+    font-size: 12px;
+}
+
+.stage-progress-percentage {
+    font-size: 12px;
+    font-weight: 650;
+
+    white-space: nowrap;
+
+    font-variant-numeric: tabular-nums;
+}
+
+.stage-progress-meter {
+    height: 6px;
+}
+
+.stage-progress-details {
+    display: flex;
+
+    justify-content: space-between;
+
+    flex-wrap: wrap;
+    gap: 5px 12px;
+
+    margin-top: 7px;
+
+    font-size: 11px;
+    color: var(--muted);
+
+    font-variant-numeric: tabular-nums;
+}
+
+.stage-progress-details strong {
+    color: var(--ink);
+    font-weight: 600;
+}
+
+.stage-progress-message {
+    margin: 7px 0 0;
+
+    font-size: 11px;
+
+    overflow-wrap: anywhere;
+}
+
+/* ================================================== */
+/* COMPLETED / FAILED PROGRESS                        */
+/* ================================================== */
+
+.job-progress-card.completed
+progress::-webkit-progress-value,
+
+.job-progress-card.skipped
+progress::-webkit-progress-value,
+
+.stage-progress-card.completed
+progress::-webkit-progress-value,
+
+.stage-progress-card.skipped
+progress::-webkit-progress-value {
+    background: var(--success);
+}
+
+.job-progress-card.completed
+progress::-moz-progress-bar,
+
+.job-progress-card.skipped
+progress::-moz-progress-bar,
+
+.stage-progress-card.completed
+progress::-moz-progress-bar,
+
+.stage-progress-card.skipped
+progress::-moz-progress-bar {
+    background: var(--success);
+}
+
+.job-progress-card.failed
+progress::-webkit-progress-value,
+
+.stage-progress-card.failed
+progress::-webkit-progress-value {
+    background: var(--danger);
+}
+
+.job-progress-card.failed
+progress::-moz-progress-bar,
+
+.stage-progress-card.failed
+progress::-moz-progress-bar {
+    background: var(--danger);
+}
+

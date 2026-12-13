@@ -1,0 +1,531 @@
+/* ================================================== */
+/* GEOGRAPHIC INITIALIZATION - COLLAPSIBLE            */
+/* ================================================== */
+
+.initialization-panel {
+    display: block;
+
+    padding: 0;
+    margin-bottom: 18px;
+
+    overflow: hidden;
+}
+
+.initialization-summary {
+    display: flex;
+
+    align-items: center;
+    justify-content: space-between;
+
+    gap: 20px;
+
+    padding: 18px 20px;
+
+    cursor: pointer;
+    list-style: none;
+
+    user-select: none;
+}
+
+.initialization-summary::-webkit-details-marker {
+    display: none;
+}
+
+.initialization-summary::marker {
+    content: "";
+}
+
+.initialization-summary:hover {
+    background: #f7fafb;
+}
+
+.initialization-heading {
+    flex: 1;
+    min-width: 0;
+}
+
+.initialization-heading h2 {
+    margin: 5px 0;
+}
+
+.initialization-heading p {
+    margin: 3px 0 0;
+}
+
+.collapse-chevron {
+    display: block;
+
+    width: 11px;
+    height: 11px;
+
+    flex-shrink: 0;
+
+    border-right: 2px solid var(--muted);
+    border-bottom: 2px solid var(--muted);
+
+    transform: rotate(45deg);
+
+    margin: 0 5px 5px 0;
+
+    transition: transform 0.2s ease;
+}
+
+.initialization-panel[open]
+.collapse-chevron {
+    transform: rotate(225deg);
+    margin-bottom: 0;
+}
+
+.initialization-content {
+    padding: 20px;
+
+    border-top: 1px solid var(--line);
+
+    background: #f8fafb;
+}
+
+.initialization-grid {
+    display: grid;
+
+    grid-template-columns:
+        repeat(2, minmax(0, 1fr));
+
+    gap: 15px;
+}
+
+/* ================================================== */
+/* GEOGRAPHIC DATASET CARDS                           */
+/* ================================================== */
+
+.dataset-card,
+.download-card {
+    display: flex;
+    flex-direction: column;
+
+    gap: 12px;
+
+    background: white;
+
+    border: 1px solid var(--line);
+    border-radius: 9px;
+
+    padding: 16px;
+
+    min-width: 0;
+}
+
+.dataset-heading {
+    display: flex;
+
+    align-items: flex-start;
+    justify-content: space-between;
+
+    gap: 12px;
+}
+
+.dataset-heading > div {
+    min-width: 0;
+}
+
+.dataset-heading p {
+    margin: 5px 0 0;
+}
+
+.dataset-card > button {
+    margin-top: auto;
+    width: 100%;
+}
+
+.grid-dataset-card {
+    grid-column: 1 / -1;
+}
+
+.dependency-note {
+    background: #edf3f6;
+
+    border: 1px solid #dbe5eb;
+    border-radius: 6px;
+
+    padding: 9px 11px;
+
+    font-size: 12px;
+    color: var(--muted);
+}
+
+.dependency-note.ready {
+    background: #e9f5ef;
+    border-color: #cde7d8;
+    color: #276c4e;
+}
+
+.dependency-note.blocked {
+    background: #faf4e9;
+    border-color: #ead9b9;
+    color: #8b6829;
+}
+
+/* ================================================== */
+/* AVAILABILITY STATUS                                */
+/* ================================================== */
+
+.availability-status {
+    display: inline-flex;
+
+    align-items: center;
+    justify-content: center;
+
+    flex-shrink: 0;
+
+    background: #eef2f5;
+
+    border: 1px solid #dce4ea;
+    border-radius: 6px;
+
+    padding: 4px 8px;
+
+    color: var(--muted);
+
+    font-size: 11px;
+    font-weight: 650;
+
+    white-space: nowrap;
+}
+
+.availability-status.available,
+.availability-status.completed {
+    background: #e3f3eb;
+    border-color: #cee7d9;
+    color: #26714f;
+}
+
+.availability-status.missing {
+    background: #f0f2f4;
+    border-color: #e0e5e9;
+    color: #75828c;
+}
+
+.availability-status.running {
+    background: #e4f0f7;
+    border-color: #c6dfed;
+    color: #286d94;
+}
+
+.availability-status.failed {
+    background: #fbe9e9;
+    border-color: #efcaca;
+    color: #a64242;
+}
+
+/* ================================================== */
+/* AOI EXPLORER LAYOUT                                */
+/* ================================================== */
+
+.explorer-layout {
+    display: grid;
+
+    grid-template-columns:
+        minmax(0, 1fr) 300px;
+
+    gap: 18px;
+
+    align-items: start;
+}
+
+.map-card {
+    min-width: 0;
+    padding: 15px;
+}
+
+.map-toolbar {
+    margin-bottom: 8px;
+}
+
+.map-toolbar label {
+    flex: 1;
+    min-width: 150px;
+}
+
+.map-toolbar select {
+    width: 100%;
+}
+
+#map {
+    height: clamp(380px, 65vh, 760px);
+
+    background: #f2f5f7;
+
+    border: 1px solid #d5dfe6;
+    border-radius: 7px;
+
+    isolation: isolate;
+}
+
+.leaflet-container {
+    font-family: inherit;
+}
+
+/* ================================================== */
+/* MAP DISPLAY MODES                                  */
+/* ================================================== */
+
+.map-display-toolbar {
+    display: flex;
+
+    justify-content: space-between;
+    align-items: center;
+
+    flex-wrap: wrap;
+    gap: 10px;
+
+    padding: 10px 0;
+
+    margin: 3px 0 8px;
+
+    border-bottom: 1px solid var(--line);
+}
+
+.map-display-switch {
+    display: inline-flex;
+
+    align-items: center;
+    gap: 3px;
+
+    padding: 4px;
+
+    border: 1px solid var(--line);
+    border-radius: 7px;
+
+    background: #f0f3f6;
+}
+
+.map-mode {
+    padding: 6px 12px;
+
+    background: transparent;
+
+    color: var(--muted);
+
+    border: 1px solid transparent;
+    border-radius: 5px;
+
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.map-mode:hover {
+    background: #e5ebef;
+}
+
+.map-mode.active {
+    background: white;
+
+    color: var(--accent);
+
+    border-color: var(--line);
+
+    box-shadow: 0 1px 3px #172b3b12;
+}
+
+/* ================================================== */
+/* MAP LEGEND                                         */
+/* ================================================== */
+
+.legend {
+    display: flex;
+
+    gap: 12px;
+    flex-wrap: wrap;
+
+    margin: 12px 0;
+
+    font-size: 11px;
+    color: var(--muted);
+}
+
+.legend span {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.swatch {
+    display: inline-block;
+
+    width: 13px;
+    height: 13px;
+
+    flex-shrink: 0;
+
+    border: 1px solid #8da3b2;
+    border-radius: 2px;
+}
+
+.swatch.boundary {
+    background: #e5e9ec;
+    border-color: #93a2af;
+}
+
+.swatch.available,
+.swatch.not-downloaded {
+    background: var(--not-downloaded);
+    border-color: #858b92;
+}
+
+.swatch.prepared,
+.swatch.aoi-downloaded {
+    background: var(--prepared);
+    border-color: #287c5b;
+}
+
+.swatch.soilgrids-downloaded {
+    background: var(--soilgrids);
+    border-color: #7256a5;
+}
+
+.swatch.fully-downloaded {
+    background: var(--fully-downloaded);
+    border-color: #176e73;
+}
+
+.swatch.selected {
+    background: transparent;
+
+    border: 2px solid var(--selected);
+}
+
+/* ================================================== */
+/* AOI SELECTION                                      */
+/* ================================================== */
+
+.selection-card {
+    align-self: start;
+    min-width: 0;
+}
+
+.selection-card > h2 {
+    margin-top: 6px;
+}
+
+.selection-number {
+    font-size: 42px;
+    font-weight: 700;
+    line-height: 1.2;
+
+    color: var(--accent);
+
+    font-variant-numeric: tabular-nums;
+
+    overflow-wrap: anywhere;
+}
+
+.selection-card > button,
+.selection-operation > button {
+    width: 100%;
+    margin: 8px 0;
+}
+
+.kv {
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+
+    padding: 11px 0;
+    margin: 13px 0;
+
+    font-size: 12px;
+}
+
+.kv strong {
+    font-variant-numeric: tabular-nums;
+}
+
+.selected-list {
+    max-height: 170px;
+
+    overflow: auto;
+
+    margin: 8px 0;
+
+    font-size: 12px;
+    color: var(--muted);
+}
+
+.selected-list div {
+    border-bottom: 1px solid var(--line);
+    padding: 4px 0;
+}
+
+.selection-operation {
+    min-width: 0;
+}
+
+.selection-operation h3 {
+    margin-bottom: 6px;
+}
+
+hr {
+    border: 0;
+    border-top: 1px solid var(--line);
+
+    margin: 18px 0;
+}
+
+/* ================================================== */
+/* GLOBAL ACQUISITION                                 */
+/* ================================================== */
+
+.global-acquisition {
+    margin-top: 18px;
+    margin-bottom: 18px;
+}
+
+.global-download-grid {
+    display: grid;
+
+    grid-template-columns:
+        repeat(2, minmax(0, 1fr));
+
+    gap: 15px;
+}
+
+.download-card > p {
+    margin: 0;
+}
+
+.download-card > button {
+    width: 100%;
+}
+
+.download-coverage {
+    background: #f7f9fa;
+
+    border: 1px solid var(--line);
+    border-radius: 7px;
+
+    padding: 12px;
+}
+
+.download-coverage .kv {
+    border: 0;
+
+    padding: 5px 0;
+    margin: 0;
+
+    font-size: 12px;
+}
+
+.download-coverage progress {
+    margin-top: 9px;
+}
+
+#aoi-coverage-progress {
+    accent-color: var(--prepared);
+}
+
+#soilgrids-coverage-progress {
+    accent-color: var(--soilgrids);
+}
+
+.global-acquisition > p:last-child {
+    margin: 14px 0 0;
+}
+

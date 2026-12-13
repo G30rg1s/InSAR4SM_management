@@ -1,0 +1,119 @@
+/* ================================================== */
+/* TOOLBAR                                            */
+/* ================================================== */
+
+.toolbar {
+    display: flex;
+    gap: 12px;
+
+    align-items: end;
+    flex-wrap: wrap;
+
+    margin-bottom: 16px;
+}
+
+.toolbar label {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+
+    font-size: 12px;
+    color: var(--muted);
+    font-weight: 600;
+}
+
+.toolbar input,
+.toolbar select {
+    background: white;
+
+    border: 1px solid #c9d6df;
+    border-radius: 6px;
+
+    padding: 8px 10px;
+
+    color: var(--ink);
+    min-height: 39px;
+}
+
+/* ================================================== */
+/* INVENTORY TABLE                                    */
+/* ================================================== */
+
+.table-wrap {
+    overflow: auto;
+}
+
+table {
+    border-collapse: collapse;
+
+    width: 100%;
+
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+th,
+td {
+    text-align: left;
+
+    padding: 11px 9px;
+
+    border-bottom: 1px solid var(--line);
+}
+
+th {
+    background: #f4f7f9;
+    font-weight: 650;
+    color: #536777;
+}
+
+td.unknown {
+    color: #89959c;
+}
+
+.tag {
+    display: inline-block;
+
+    padding: 3px 7px;
+
+    border-radius: 5px;
+
+    font-size: 11px;
+    background: #eef2f5;
+    color: #627480;
+}
+
+.tag.ok {
+    background: #e2f2eb;
+    color: #236c54;
+}
+
+.tag.soilgrids {
+    background: #eee8f8;
+    color: #70549e;
+}
+
+.tag.missing {
+    background: #eef1f3;
+    color: #73818b;
+}
+
+.tag.error {
+    background: #fbe8e8;
+    color: #a33b3b;
+}
+
+.pagination {
+    justify-content: flex-end;
+
+    margin-top: 14px;
+
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.table-map {
+    padding: 5px 8px;
+    font-size: 11px;
+}
+

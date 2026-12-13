@@ -1,0 +1,116 @@
+<template xmlns:th="http://www.thymeleaf.org" th:fragment="content" id="job-progress-template">
+
+  <div class="job-progress-card">
+
+    <div class="job-progress-heading">
+
+            <span class="job-progress-stage">
+                Ready
+            </span>
+
+      <span class="job-progress-state">
+                IDLE
+            </span>
+
+    </div>
+
+    <div class="job-progress-percentage">
+      —
+    </div>
+
+    <progress class="job-progress-meter"
+              aria-label="Job completion"
+              max="100"
+              value="0">
+    </progress>
+
+    <div class="job-progress-count">
+      —
+    </div>
+
+    <div class="job-progress-statistics">
+
+      <div class="progress-stat">
+
+        <span>Speed</span>
+
+        <strong data-progress-field="speed">
+          —
+        </strong>
+
+      </div>
+
+      <div class="progress-stat">
+
+        <span>Elapsed</span>
+
+        <strong data-progress-field="elapsed">
+          —
+        </strong>
+
+      </div>
+
+      <div class="progress-stat">
+
+        <span>Remaining time</span>
+
+        <strong data-progress-field="eta">
+          —
+        </strong>
+
+      </div>
+
+    </div>
+
+    <div class="job-result-counters"
+         hidden>
+
+      <div class="job-counter">
+
+        <span>Downloaded</span>
+
+        <strong data-progress-field="downloaded">
+          0
+        </strong>
+
+      </div>
+
+      <div class="job-counter">
+
+        <span>Skipped</span>
+
+        <strong data-progress-field="skipped">
+          0
+        </strong>
+
+      </div>
+
+      <div class="job-counter">
+
+        <span>Failed</span>
+
+        <strong data-progress-field="failed">
+          0
+        </strong>
+
+      </div>
+
+      <div class="job-counter">
+
+        <span>Remaining</span>
+
+        <strong data-progress-field="remaining">
+          —
+        </strong>
+
+      </div>
+
+    </div>
+
+    <p class="job-progress-message small muted">
+      Ready
+    </p>
+
+  </div>
+
+</template>

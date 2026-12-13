@@ -1,0 +1,216 @@
+/* ================================================== */
+/* RESPONSIVE - MEDIUM DESKTOP                        */
+/* ================================================== */
+
+@media (max-width: 1250px) {
+
+    main {
+        padding: 24px;
+    }
+
+    .explorer-layout {
+        grid-template-columns:
+            minmax(0, 1fr) 270px;
+    }
+
+    .job-progress-statistics {
+        gap: 6px;
+    }
+}
+
+/* ================================================== */
+/* RESPONSIVE - TABLET                                */
+/* ================================================== */
+
+@media (max-width: 1100px) {
+
+    .metrics {
+        grid-template-columns:
+            repeat(2, minmax(0, 1fr));
+    }
+
+    .explorer-layout {
+        grid-template-columns: 1fr;
+    }
+
+    .selection-card {
+        width: 100%;
+    }
+
+    .selected-list {
+        max-height: 100px;
+    }
+
+    .initialization-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .grid-dataset-card {
+        grid-column: auto;
+    }
+}
+
+/* ================================================== */
+/* RESPONSIVE - MOBILE                                */
+/* ================================================== */
+
+@media (max-width: 720px) {
+
+    .sidebar {
+        position: static;
+
+        width: auto;
+
+        padding: 12px;
+    }
+
+    .brand {
+        padding-bottom: 10px;
+    }
+
+    .nav-label,
+    .side-footer {
+        display: none;
+    }
+
+    .sidebar nav {
+        display: flex;
+
+        overflow: auto;
+
+        gap: 4px;
+    }
+
+    .nav {
+        width: auto;
+
+        white-space: nowrap;
+
+        padding: 9px 12px;
+        margin: 0;
+    }
+
+    .nav.active {
+        box-shadow: inset 0 -3px #72d0c0;
+    }
+
+    main {
+        margin: 0;
+
+        padding: 18px 12px;
+    }
+
+    .topbar h1 {
+        font-size: 23px;
+    }
+
+    .metrics {
+        grid-template-columns:
+            repeat(2, minmax(0, 1fr));
+
+        gap: 9px;
+    }
+
+    .card,
+    .metric {
+        padding: 13px;
+    }
+
+    .metric strong {
+        font-size: 26px;
+    }
+
+    .section-title {
+        align-items: flex-start;
+    }
+
+    .toolbar {
+        gap: 8px;
+    }
+
+    .initialization-panel {
+        padding: 0;
+    }
+
+    .initialization-summary {
+        padding: 14px;
+    }
+
+    .initialization-content {
+        padding: 12px;
+    }
+
+    .dataset-card,
+    .download-card {
+        padding: 12px;
+    }
+
+    .global-download-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .map-display-toolbar {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+    .map-display-switch {
+        display: flex;
+        width: 100%;
+    }
+
+    .map-mode {
+        flex: 1;
+        padding: 7px;
+    }
+
+    #map {
+        height: 420px;
+    }
+
+    #active-jobs-list {
+        grid-template-columns: 1fr;
+    }
+}
+
+/* ================================================== */
+/* RESPONSIVE - SMALL MOBILE                          */
+/* ================================================== */
+
+@media (max-width: 380px) {
+
+    .metrics {
+        grid-template-columns: 1fr;
+    }
+
+    .dataset-heading {
+        flex-direction: column;
+    }
+
+    .job-progress-statistics {
+        grid-template-columns: 1fr;
+    }
+
+    .map-toolbar {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    #map {
+        height: 360px;
+    }
+}
+
+/* ================================================== */
+/* REDUCED MOTION                                     */
+/* ================================================== */
+
+@media (prefers-reduced-motion: reduce) {
+
+    *,
+    *::before,
+    *::after {
+        transition: none !important;
+    }
+}
+

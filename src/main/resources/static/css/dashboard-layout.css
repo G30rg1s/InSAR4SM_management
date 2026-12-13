@@ -1,0 +1,101 @@
+/* ================================================== */
+/* MAIN LAYOUT                                        */
+/* ================================================== */
+
+main {
+    margin-left: 230px;
+    max-width: 1800px;
+    padding: 28px 32px;
+}
+
+.topbar,
+.section-title,
+.kv,
+.pagination {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+}
+
+.topbar {
+    margin-bottom: 26px;
+}
+
+.topbar h1 {
+    margin: 3px 0 0;
+    font-size: 28px;
+    letter-spacing: -0.5px;
+}
+
+.eyebrow {
+    display: block;
+    color: var(--muted);
+    font-size: 10px;
+    font-weight: 750;
+    letter-spacing: 1.3px;
+}
+
+.connection {
+    border: 1px solid var(--line);
+    background: white;
+
+    padding: 7px 12px;
+
+    border-radius: 7px;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.connection.ok {
+    color: #17644b;
+}
+
+.connection.error {
+    color: #a03939;
+}
+
+.section-title {
+    margin-bottom: 18px;
+}
+
+.section-title h2,
+h2 {
+    font-size: 17px;
+    margin: 0 0 5px;
+}
+
+h3 {
+    font-size: 14px;
+    margin: 0 0 5px;
+}
+
+p {
+    margin: 6px 0 14px;
+    color: var(--muted);
+}
+
+.small {
+    font-size: 12px;
+}
+
+.muted {
+    color: var(--muted);
+}
+
+.card,
+.metric {
+    background: var(--panel);
+
+    border: 1px solid var(--line);
+    border-radius: 11px;
+
+    padding: 20px;
+
+    box-shadow: 0 2px 6px #19344a05;
+}
+
+.panel > .card + .card {
+    margin-top: 18px;
+}
+

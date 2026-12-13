@@ -1,0 +1,94 @@
+/* ================================================== */
+/* SIDEBAR                                            */
+/* ================================================== */
+
+.sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+
+    width: 230px;
+
+    background: var(--nav);
+    color: #eaf1f6;
+
+    padding: 25px 16px;
+
+    display: flex;
+    flex-direction: column;
+}
+
+.brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 6px 26px;
+}
+
+.brand-mark {
+    display: grid;
+    place-items: center;
+
+    width: 42px;
+    height: 42px;
+
+    border: 1px solid #75b7c1;
+    border-radius: 9px;
+
+    font-weight: 800;
+    color: #9be0dd;
+}
+
+.brand strong {
+    font-size: 19px;
+    letter-spacing: -0.4px;
+}
+
+.brand small {
+    display: block;
+    color: #aabfcd;
+    font-size: 11px;
+}
+
+.nav-label {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1.6px;
+    color: #88a7b9;
+
+    margin: 6px 10px 12px;
+}
+
+.nav {
+    display: block;
+
+    text-align: left;
+    width: 100%;
+
+    margin: 3px 0;
+    padding: 12px 15px;
+
+    background: transparent;
+    color: #c7d6e0;
+
+    border-radius: 7px;
+}
+
+.nav:hover,
+.nav.active {
+    background: #28485b;
+    color: white;
+}
+
+.nav.active {
+    box-shadow: inset 3px 0 #72d0c0;
+}
+
+.side-footer {
+    margin-top: auto;
+
+    color: #aabfcd;
+    font-size: 12px;
+
+    padding: 10px;
+}
+

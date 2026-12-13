@@ -1,0 +1,57 @@
+/* ================================================== */
+/* ADMINISTRATIVE BOUNDARIES                          */
+/* ================================================== */
+
+.administrative-dataset-card {
+    grid-column: 1 / -1;
+}
+
+.administrative-dropdowns {
+    align-items: flex-end;
+    margin: 8px 0;
+}
+
+.administrative-dropdowns label {
+    flex: 1 1 180px;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.administrative-dropdowns select {
+    width: 100%;
+    min-width: 0;
+    text-overflow: ellipsis;
+}
+
+#administrative-selection-status {
+    margin: 6px 0 10px;
+    overflow-wrap: anywhere;
+}
+
+.swatch.administrative-boundary {
+    background: transparent;
+    border: 2px dashed #b98528;
+}
+
+@media (max-width: 1100px) {
+    .administrative-dataset-card {
+        grid-column: auto;
+    }
+}
+
+@media (max-width: 720px) {
+    .administrative-dropdowns {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .administrative-dropdowns label {
+        flex: 0 0 auto;
+        width: 100%;
+    }
+}
+
+/* Map water background */
+#map.leaflet-container {
+    background-color: #dbeaf4;
+}

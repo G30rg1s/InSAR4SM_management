@@ -1,0 +1,15 @@
+/* Execution tab */
+#execution .toolbar > label { flex: 1 1 180px; min-width: 0; }
+#execution .toolbar input, #execution .toolbar select { width: 100%; min-width: 0; }
+#execution #exec-jobs { max-width: 100%; }
+#execution #exec-selection { align-self: center; overflow-wrap: anywhere; }
+#execution #exec-job-meter, #execution #exec-progress-meter { margin: 12px 0; height: 10px; }
+#execution #exec-readiness, #execution #exec-message, #execution #exec-auth,
+#execution #exec-job-status, #execution #exec-progress-text { overflow-wrap: anywhere; }
+#execution #exec-map-host { min-width: 0; }
+#execution #exec-map-host .explorer-layout { margin-top: 12px; }
+#execution #exec-history td:last-child { white-space: normal; min-width: 180px; }
+@media (max-width: 720px) {
+    #execution .toolbar > label { flex-basis: 100%; }
+    #execution .section-title { flex-wrap: wrap; }
+}

@@ -1,0 +1,128 @@
+package InSAR4SMCore.InSAR4SMExecution.Configuration;
+
+import org.springframework.stereotype.Component;
+
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
+
+@Component
+public class InSAR4SMExecutionConfigurationValidator {
+
+    private static final ZoneId EXECUTION_TIME_ZONE =
+            ZoneId.of("Europe/Athens");
+
+    public List<String> validate(
+            InSAR4SMExecutionConfiguration configuration) {
+
+        List<String> errors = new ArrayList<>();
+
+        if (configuration == null) {
+
+            errors.add("Execution configuration is required.");
+
+            return List.copyOf(errors);
+        }
+
+        validateTargetDate(configuration, errors);
+
+        validateMinimumDryAcquisitions(configuration, errors);
+
+        validateSatelliteMission(configuration, errors);
+
+        return List.copyOf(errors);
+    }
+
+    private void validateTargetDate(
+            InSAR4SMExecutionConfiguration configuration,
+            List<String> errors) {
+
+        InSAR4SMExecutionConfiguration.TargetDateMode mode =
+                configuration.getTargetDateMode();
+
+        if (mode == null) {
+
+            errors.add("Target date mode is required.");
+
+            return;
+        }
+
+        if (mode == InSAR4SMExecutionConfiguration
+                .TargetDateMode.FIXED_DATE) {
+
+            LocalDate targetDate = configuration.getTargetDate();
+
+            if (targetDate == null) {
+
+                errors.add(
+                        "A target date must be provided in fixed date mode."
+                );
+
+                return;
+            }
+
+            LocalDate currentDate =
+                    LocalDate.now(EXECUTION_TIME_ZONE);
+
+            if (targetDate.isAfter(currentDate)) {
+
+                errors.add(
+                        "Target date cannot be in the future."
+                );
+            }
+        }
+    }
+
+    private void validateMinimumDryAcquisitions(
+            InSAR4SMExecutionConfiguration configuration,
+            List<String> errors) {
+
+        int minimumDryAcquisitions =
+                configuration.getMinimumDryAcquisitions();
+
+        if (minimumDryAcquisitions
+                < InSAR4SMExecutionConfiguration.MIN_DRY_ACQUISITIONS
+
+                || minimumDryAcquisitions
+                > InSAR4SMExecutionConfiguration
+                .MAX_MINIMUM_DRY_ACQUISITIONS) {
+
+            errors.add(
+                    "Minimum dry acquisitions must be between 3 and 5."
+            );
+        }
+    }
+
+    private void validateSatelliteMission(
+            InSAR4SMExecutionConfiguration configuration,
+            List<String> errors) {
+
+        InSAR4SMExecutionConfiguration.SatelliteMission mission =
+                configuration.getSatelliteMission();
+
+        if (mission == null) {
+
+            errors.add("Satellite mission is required.");
+        }
+    }
+
+    public boolean isValid(
+            InSAR4SMExecutionConfiguration configuration) {
+
+        return validate(configuration).isEmpty();
+    }
+
+    public void validateOrThrow(
+            InSAR4SMExecutionConfiguration configuration) {
+
+        List<String> errors = validate(configuration);
+
+        if (!errors.isEmpty()) {
+
+            throw new IllegalArgumentException(
+                    String.join(" ", errors)
+            );
+        }
+    }
+}

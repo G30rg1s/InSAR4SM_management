@@ -1,0 +1,29 @@
+/* ================================================== */
+/* NOTIFICATIONS                                      */
+/* ================================================== */
+
+#notice {
+    background: #e9f2f6;
+
+    border: 1px solid #b5d5e0;
+    border-radius: 7px;
+
+    padding: 11px 14px;
+    margin-bottom: 17px;
+
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+#notice.error {
+    background: #fbeceb;
+    border-color: #e4b5b3;
+    color: #8f3131;
+}
+
+#notice.success {
+    background: #e6f4eb;
+    border-color: #c4e4cf;
+    color: #286c48;
+}
+
