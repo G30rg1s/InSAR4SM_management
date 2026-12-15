@@ -1,0 +1,181 @@
+/* ================================================== */
+/* SYSTEM LOGS                                        */
+/* ================================================== */
+
+#logs {
+    min-width: 0;
+}
+
+.logs-card {
+    min-width: 0;
+    padding: 20px;
+}
+
+/* Log filters */
+
+.logs-toolbar {
+    display: grid;
+    grid-template-columns: 1.4fr 0.8fr 0.8fr 2fr;
+    align-items: end;
+    gap: 12px;
+    margin-bottom: 16px;
+}
+
+.logs-toolbar label {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.logs-toolbar select,
+.logs-toolbar input {
+    width: 100%;
+    min-width: 0;
+    padding: 9px 12px;
+    border: 1px solid var(--control-border);
+    border-radius: 7px;
+    background: var(--panel);
+    color: var(--ink);
+}
+
+/* Log controls */
+
+.logs-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 18px;
+    margin-bottom: 16px;
+}
+
+.logs-actions label {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--muted);
+}
+
+.logs-actions input[type="checkbox"] {
+    accent-color: var(--accent);
+    cursor: pointer;
+}
+
+#logs-download {
+    margin-left: auto;
+}
+
+/* Terminal */
+
+.logs-output {
+    width: 100%;
+    height: 520px;
+    max-height: 65vh;
+    min-height: 260px;
+
+    margin: 12px 0;
+    padding: 18px;
+
+    overflow: auto;
+    overscroll-behavior: contain;
+
+    background: #101c28;
+    color: #dce5ed;
+
+    border: 1px solid #293d50;
+    border-radius: 8px;
+
+    font-family: Consolas, Monaco, monospace;
+    font-size: 12px;
+    line-height: 1.65;
+
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+
+    scrollbar-color: #526779 #101c28;
+}
+
+.logs-output:focus-visible {
+    outline: 3px solid #65b8d5;
+    outline-offset: 2px;
+}
+
+/* Log levels */
+
+.logs-output .log-line {
+    color: #dce5ed;
+}
+
+.logs-output .log-info {
+    color: #86efac;
+}
+
+.logs-output .log-warning {
+    color: #facc75;
+}
+
+.logs-output .log-error,
+.logs-output .log-fatal {
+    color: #fca5a5;
+}
+
+.logs-output .log-debug {
+    color: #93c5fd;
+}
+
+.logs-output .log-trace {
+    color: #a5b4c5;
+}
+
+/* Status */
+
+#logs-status {
+    margin: 8px 0;
+    color: var(--muted);
+}
+
+#logs-count {
+    margin: 8px 0;
+    text-align: right;
+}
+
+/* Responsive layout */
+
+@media (max-width: 1100px) {
+
+    .logs-toolbar {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+}
+
+@media (max-width: 650px) {
+
+    .logs-card {
+        padding: 12px;
+    }
+
+    .logs-toolbar {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .logs-actions {
+        align-items: flex-start;
+        flex-direction: column;
+        gap: 10px;
+    }
+
+    #logs-download {
+        width: 100%;
+        margin-left: 0;
+    }
+
+    .logs-output {
+        padding: 12px;
+        font-size: 11px;
+    }
+
+}

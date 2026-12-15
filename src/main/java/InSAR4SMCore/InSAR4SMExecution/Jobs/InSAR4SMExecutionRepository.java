@@ -163,6 +163,34 @@ public class InSAR4SMExecutionRepository {
                 CREATE INDEX IF NOT EXISTS idx_execution_progress_history
                 ON execution_progress_history(job_id,aoi_id,id)
                 """);
+        db.execute("""
+                CREATE TABLE IF NOT EXISTS execution_batches (
+                    batch_id uuid PRIMARY KEY,
+                    job_id uuid NOT NULL REFERENCES execution_jobs(id),
+                    seed_aoi_id bigint NOT NULL,
+                    target_date date NOT NULL,
+                    footprint geometry(Polygon,3035) NOT NULL,
+                    status text NOT NULL CHECK (status IN
+                        ('CREATED','ACQUIRING','READY','PROCESSING',
+                         'CLEANUP_PENDING','CLEANED','FAILED')),
+                    created_at timestamptz NOT NULL DEFAULT now(),
+                    updated_at timestamptz NOT NULL DEFAULT now(),
+                    FOREIGN KEY(job_id,seed_aoi_id)
+                        REFERENCES aoi_executions(job_id,aoi_id)
+                )
+                """);
+        db.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_execution_one_open_batch
+                ON execution_batches(job_id) WHERE status <> 'CLEANED'
+                """);
+        db.execute("""
+                DO $$ BEGIN
+                    IF to_regclass('aois') IS NOT NULL THEN
+                        CREATE INDEX IF NOT EXISTS idx_execution_batch_aoi_geometry
+                        ON aois USING gist(geometry);
+                    END IF;
+                END $$
+                """);
     }
 
     public record ProgressUpdate(
@@ -1125,5 +1153,104 @@ public class InSAR4SMExecutionRepository {
                     "Pagination cursor cannot be negative."
             );
         }
+    }
+
+    public record BatchRecord(UUID batchId, UUID jobId, long seedAoiId,
+                              LocalDate targetDate, String footprintWkt,
+                              String status, Instant createdAt, Instant updatedAt) {}
+
+    private static final String PENDING_STATUSES =
+            "('QUEUED','INTERRUPTED','CREDENTIALS_REQUIRED')";
+
+    @Transactional
+    public BatchRecord createBatch(UUID batchId, UUID jobId, long seedAoiId,
+                                   LocalDate targetDate, String footprintWkt) {
+        Objects.requireNonNull(batchId);
+        Objects.requireNonNull(jobId);
+        Objects.requireNonNull(targetDate);
+        if (seedAoiId <= 0 || footprintWkt == null || footprintWkt.isBlank()) {
+            throw new IllegalArgumentException("Invalid batch seed or footprint.");
+        }
+        int inserted = db.update("""
+                INSERT INTO execution_batches(batch_id,job_id,seed_aoi_id,
+                    target_date,footprint,status)
+                SELECT ?, e.job_id, e.aoi_id, ?, f.geom, 'CREATED'
+                FROM aoi_executions e JOIN aois a ON a.id=e.aoi_id
+                CROSS JOIN (SELECT ST_GeomFromText(?,3035) geom) f
+                WHERE e.job_id=? AND e.aoi_id=?
+                  AND e.status IN ('QUEUED','INTERRUPTED','CREDENTIALS_REQUIRED','RUNNING')
+                  AND ST_GeometryType(f.geom)='ST_Polygon'
+                  AND NOT ST_IsEmpty(f.geom) AND ST_IsValid(f.geom)
+                  AND ST_Covers(f.geom,a.geometry)
+                """, batchId,targetDate,footprintWkt,jobId,seedAoiId);
+        if (inserted != 1) throw new IllegalStateException("Invalid batch footprint or seed.");
+        return findOpenBatch(jobId).orElseThrow();
+    }
+
+    public Optional<BatchRecord> findOpenBatch(UUID jobId) {
+        return db.query("""
+                SELECT *, ST_AsText(footprint) footprint_wkt
+                FROM execution_batches WHERE job_id=? AND status <> 'CLEANED'
+                """, (r,row) -> new BatchRecord(r.getObject("batch_id",UUID.class),
+                        r.getObject("job_id",UUID.class),r.getLong("seed_aoi_id"),
+                        r.getObject("target_date",LocalDate.class),r.getString("footprint_wkt"),
+                        r.getString("status"),instant(r,"created_at"),instant(r,"updated_at")),
+                jobId).stream().findFirst();
+    }
+
+    public void updateBatchStatus(UUID jobId, UUID batchId,
+                                  InSAR4SMCore.InSAR4SMExecution.Acquisition.InSAR4SMDataBatch.Status status) {
+        Objects.requireNonNull(status);
+        int updated = db.update("""
+                UPDATE execution_batches SET status=?,updated_at=now()
+                WHERE job_id=? AND batch_id=? AND status <> 'CLEANED'
+                  AND (status <> 'CLEANUP_PENDING' OR ? IN ('CLEANUP_PENDING','CLEANED'))
+                  AND (? <> 'CLEANED' OR status='CLEANUP_PENDING')
+                """,status.name(),jobId,batchId,status.name(),status.name());
+        if (updated != 1) throw new IllegalStateException("Batch status update rejected.");
+    }
+
+    public List<InSAR4SMAOIExecution> findBatchCandidates(UUID jobId, UUID batchId,
+                                                          long after, int limit) {
+        validatePagination(after,limit);
+        return db.query("""
+                SELECT e.* FROM execution_batches b
+                JOIN aois a ON a.geometry && b.footprint
+                JOIN aoi_executions e ON e.aoi_id=a.id AND e.job_id=b.job_id
+                WHERE b.job_id=? AND b.batch_id=? AND b.status IN ('READY','PROCESSING')
+                  AND e.seq>? AND (e.target_date IS NULL OR e.target_date=b.target_date)
+                  AND e.status IN %s
+                  AND ST_Intersects(a.geometry,b.footprint)
+                ORDER BY e.seq LIMIT ?
+                """.formatted(PENDING_STATUSES),this::aoi,jobId,batchId,after,limit);
+    }
+
+    public Optional<InSAR4SMAOIExecution> nextOutsideBatch(UUID jobId, UUID batchId) {
+        return db.query("""
+                SELECT e.* FROM aoi_executions e
+                JOIN aois a ON a.id=e.aoi_id
+                JOIN execution_batches b ON b.job_id=e.job_id
+                WHERE e.job_id=? AND b.batch_id=? AND e.status IN %s
+                  AND NOT ST_Intersects(a.geometry,b.footprint)
+                ORDER BY e.seq LIMIT 1
+                """.formatted(PENDING_STATUSES),this::aoi,jobId,batchId).stream().findFirst();
+    }
+
+    public String createBatchFootprint(long seedAoiId, double expansionMeters) {
+        if (seedAoiId <= 0 || !Double.isFinite(expansionMeters) || expansionMeters < 0) {
+            throw new IllegalArgumentException("Invalid batch footprint parameters.");
+        }
+        return db.query("""
+                SELECT ST_AsText(ST_Expand(geometry,?)) FROM aois WHERE id=?
+                """,(r,row)->r.getString(1),expansionMeters,seedAoiId).stream().findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Unknown seed AOI."));
+    }
+
+    public String batchFootprintGeoJson(UUID jobId, UUID batchId) {
+        return db.query("""
+                SELECT ST_AsGeoJSON(ST_Transform(footprint,4326), 15)
+                FROM execution_batches WHERE job_id=? AND batch_id=?
+                """,(r,row)->r.getString(1),jobId,batchId).stream().findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Unknown batch."));
     }
 }

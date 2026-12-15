@@ -1,0 +1,29 @@
+<section xmlns:th="http://www.thymeleaf.org" th:fragment="content" class="panel" id="logs" hidden>
+  <div class="section-title">
+    <div><h2>System logs</h2><p>Diagnostic output from the scientific Python containers and Java management service.</p></div>
+    <button id="logs-refresh" type="button" class="secondary">Refresh</button>
+  </div>
+  <article class="card logs-card">
+    <div class="toolbar logs-toolbar">
+      <label for="logs-source">Source
+        <select id="logs-source"><option value="python" selected>Python InSAR4SM</option><option value="management">Java Management</option></select>
+      </label>
+      <label for="logs-limit">Recent lines
+        <select id="logs-limit"><option value="100">100</option><option value="200" selected>200</option><option value="500">500</option><option value="1000">1000</option></select>
+      </label>
+      <label for="logs-level">Level
+        <select id="logs-level"><option value="all">All levels</option><option value="INFO">Info</option><option value="WARNING">Warning</option><option value="ERROR">Error</option><option value="DEBUG">Debug</option></select>
+      </label>
+      <label for="logs-search">Search<input id="logs-search" type="search" placeholder="AOI, batch, operation…" autocomplete="off"></label>
+    </div>
+    <div class="logs-actions">
+      <label><input id="logs-live" type="checkbox" checked> Auto-refresh (2 seconds)</label>
+      <label><input id="logs-scroll" type="checkbox" checked> Auto-scroll</label>
+      <button id="logs-download" class="secondary" type="button" disabled>Download loaded logs</button>
+    </div>
+    <p id="logs-status" class="small muted" role="status">Select this panel to load logs.</p>
+    <pre id="logs-output" class="logs-output" tabindex="0" aria-label="Diagnostic log output">No logs loaded.</pre>
+    <p id="logs-count" class="small muted"></p>
+    <p class="small muted">Shows a bounded tail of the active log file. Search and level filters apply to loaded lines only. Rotated archives are not included.</p>
+  </article>
+</section>

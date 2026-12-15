@@ -1,8 +1,8 @@
 <section xmlns:th="http://www.thymeleaf.org" th:fragment="content" class="panel" id="results" hidden>
-  <div class="section-title"><div><h2>Soil moisture results</h2><p>Validated numerical observations by AOI, satellite, track and acquisition date.</p></div><button id="res-refresh" class="secondary">Refresh</button></div>
+  <div class="section-title"><div><h2>Soil moisture results</h2><p>Validated numerical NISAR (HH) observations by AOI, track and acquisition date.</p></div><button id="res-refresh" class="secondary">Refresh</button></div>
   <div class="metrics"><article class="metric"><span>Processed AOIs</span><strong id="res-aois">—</strong></article><article class="metric"><span>Registered results</span><strong id="res-total">—</strong></article><article class="metric"><span>Results with statistics</span><strong id="res-stats">—</strong></article><article class="metric"><span>Latest acquisition</span><strong id="res-latest">—</strong></article></div>
   <article class="card"><h2>Result filters</h2><form id="res-form"><div class="toolbar">
-    <label>AOI code<input name="aoiCode" placeholder="AOI-…"></label><label>Mission<select name="satelliteMission"><option value="">All</option><option value="SENTINEL_1">Sentinel-1</option><option value="NISAR">NISAR</option></select></label>
+    <label>AOI code<input name="aoiCode" placeholder="AOI-…"></label><input type="hidden" name="satelliteMission" value="NISAR">
     <label>Job ID<input name="jobId"></label><label>From (UTC)<input name="acquisitionFrom" type="date"></label><label>To (UTC)<input name="acquisitionTo" type="date"></label>
     <label>Country code<input name="countryCode" maxlength="2" placeholder="EL"></label><label>NUTS 1<input name="nuts1Code" maxlength="3"></label><label>NUTS 2<input name="nuts2Code" maxlength="4"></label><label>NUTS 3<input name="nuts3Code" maxlength="5"></label>
     <label><input name="onlyWithStatistics" type="checkbox" value="true"> Only with statistics</label><button class="primary" type="submit">Apply filters</button><button id="res-reset" class="secondary" type="button">Reset</button></div></form>

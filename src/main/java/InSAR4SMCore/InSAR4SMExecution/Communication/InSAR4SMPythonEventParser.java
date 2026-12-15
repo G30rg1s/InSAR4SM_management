@@ -36,7 +36,7 @@ public class InSAR4SMPythonEventParser {
             );
 
     private static final int MAX_EVENT_LENGTH =
-            250_000;
+            4 * 1024 * 1024;
 
     private final ObjectMapper objectMapper;
 
@@ -175,6 +175,24 @@ public class InSAR4SMPythonEventParser {
             );
         }
 
+        public String batchId() {
+            return readIdentifier(payload, "batchId");
+        }
+
+        public boolean matchesBatch(String expectedBatchId) {
+            return expectedBatchId != null && expectedBatchId.equals(batchId());
+        }
+
+        public Optional<Boolean> coverageAssessment() {
+            if (!isCompleted() || !Set.of("nisar-batch-coverage",
+                    "dem-batch-coverage", "era5-batch-coverage").contains(stage)) {
+                return Optional.empty();
+            }
+            JsonNode covered = payload.get("fullyCovered");
+            return covered != null && covered.isBoolean()
+                    ? Optional.of(covered.booleanValue()) : Optional.empty();
+        }
+
         public ProgressUpdate toProgressUpdate() {
 
             return new ProgressUpdate(
@@ -232,8 +250,6 @@ public class InSAR4SMPythonEventParser {
                         "Execution event received.";
             };
         }
-
-        // Raw event contents must never be written to logs.
 
         @Override
         public String toString() {
@@ -323,6 +339,7 @@ public class InSAR4SMPythonEventParser {
                     readNonNegativeDouble(
                             root,
                             "progressPercent",
+                            "progressPercentage",
                             "percent",
                             "percentage"
                     );
@@ -430,9 +447,6 @@ public class InSAR4SMPythonEventParser {
 
         } catch (Exception exception) {
 
-            // Never expose malformed JSON or raw event
-            // contents through logs or API responses.
-
             return Optional.empty();
         }
     }
@@ -514,6 +528,15 @@ public class InSAR4SMPythonEventParser {
 
         return findTerminalEvent(output, stage)
                 .filter(PythonEvent::isCompleted);
+    }
+
+    public Optional<PythonEvent> findBatchTerminalEvent(
+            String output, String stage, String batchId, String aoiCode) {
+        if (stage == null || batchId == null || aoiCode == null) {
+            return Optional.empty();
+        }
+        return findTerminalEvent(output, stage)
+                .filter(event -> event.matchesBatch(batchId) && event.matchesAoi(aoiCode));
     }
 
     public Optional<ProgressUpdate> parseProgress(

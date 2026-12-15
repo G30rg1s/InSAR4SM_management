@@ -60,7 +60,7 @@ public class InSAR4SMResultService {
             InSAR4SMResultRepository repository,
             JdbcTemplate managementJdbc,
 
-            @Value("${insar4sm.execution.management-data-directory:data}")
+            @Value("${insar4sm.execution.management-data-directory:/app/data}")
             String sharedDataDirectory) {
 
         this.repository = repository;
@@ -265,11 +265,11 @@ public class InSAR4SMResultService {
                 processing
         );
 
-        String sensor =
-                processing.getSatelliteMission()
-                        == SatelliteMission.SENTINEL_1
-                        ? "S1"
-                        : "NISAR";
+        if (processing.getSatelliteMission() != SatelliteMission.NISAR) {
+            throw new IllegalArgumentException("Only NISAR is supported.");
+        }
+
+        String sensor = "NISAR";
 
         String execution =
                 component(processing.getExecutionId());

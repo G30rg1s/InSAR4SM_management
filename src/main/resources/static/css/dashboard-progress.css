@@ -354,3 +354,9 @@ progress::-moz-progress-bar {
     background: var(--danger);
 }
 
+
+progress { background: #dce5eb; }
+progress::-webkit-progress-bar { background: #dce5eb; }
+progress:indeterminate { accent-color: var(--accent); }
+.job-progress-percentage, .stage-progress-percentage { color: var(--ink); }
+#execution progress { height: 10px; }

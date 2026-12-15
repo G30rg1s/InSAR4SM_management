@@ -256,6 +256,9 @@ public class InSAR4SMResultRepository {
     private InSAR4SMResult saveInternal(
             InSAR4SMResult r) {
 
+        if (r.satelliteMission() != SatelliteMission.NISAR) {
+            throw new IllegalArgumentException("Only NISAR results are supported.");
+        }
         SoilMoistureStatistics s =
                 r.statistics();
 
@@ -378,6 +381,8 @@ public class InSAR4SMResultRepository {
                         FROM soil_moisture_results
 
                         WHERE job_id = ?
+
+                        AND satellite_mission = 'NISAR'
 
                         AND aoi_id = ?
 
@@ -512,6 +517,8 @@ public class InSAR4SMResultRepository {
 
                                     WHERE id = ?
 
+                        AND satellite_mission = 'NISAR'
+
                                     FOR UPDATE
                                     """,
 
@@ -582,6 +589,8 @@ public class InSAR4SMResultRepository {
 
                             WHERE id = ?
 
+                        AND satellite_mission = 'NISAR'
+
                             AND statistics_calculated_at IS NULL
                             """,
 
@@ -625,6 +634,8 @@ public class InSAR4SMResultRepository {
                 FROM soil_moisture_results
 
                 WHERE id = ?
+
+                        AND satellite_mission = 'NISAR'
                 """,
 
                 MAPPER,
@@ -647,6 +658,8 @@ public class InSAR4SMResultRepository {
                 FROM soil_moisture_results
 
                 WHERE job_id = ?
+
+                        AND satellite_mission = 'NISAR'
 
                 ORDER BY
                     aoi_id,
@@ -681,6 +694,8 @@ public class InSAR4SMResultRepository {
 
                     WHERE aoi_id = ?
 
+                        AND satellite_mission = 'NISAR'
+
                     ORDER BY
                         acquisition_date DESC,
                         id
@@ -704,6 +719,8 @@ public class InSAR4SMResultRepository {
                 FROM soil_moisture_results
 
                 WHERE aoi_id = ?
+
+                        AND satellite_mission = 'NISAR'
 
                 AND satellite_mission = ?
 
@@ -734,6 +751,7 @@ public class InSAR4SMResultRepository {
                 SELECT *
 
                 FROM soil_moisture_results
+                WHERE satellite_mission = 'NISAR'
 
                 ORDER BY
                     acquisition_date DESC,
@@ -801,7 +819,7 @@ public class InSAR4SMResultRepository {
         Objects.requireNonNull(filter);
 
         StringBuilder where =
-                new StringBuilder(" WHERE 1 = 1 ");
+                new StringBuilder(" WHERE satellite_mission = 'NISAR' ");
 
         List<Object> parameters =
                 new ArrayList<>();
@@ -942,6 +960,7 @@ public class InSAR4SMResultRepository {
                 SELECT COUNT(*)
 
                 FROM soil_moisture_results
+                WHERE satellite_mission = 'NISAR'
                 """);
     }
 
@@ -951,6 +970,7 @@ public class InSAR4SMResultRepository {
                 SELECT COUNT(DISTINCT aoi_id)
 
                 FROM soil_moisture_results
+                WHERE satellite_mission = 'NISAR'
                 """);
     }
 
@@ -978,7 +998,7 @@ public class InSAR4SMResultRepository {
 
                 FROM soil_moisture_results
 
-                WHERE statistics_calculated_at IS NOT NULL
+                WHERE satellite_mission = 'NISAR' AND statistics_calculated_at IS NOT NULL
                 """);
     }
 
@@ -989,7 +1009,7 @@ public class InSAR4SMResultRepository {
 
                 FROM soil_moisture_results
 
-                WHERE statistics_calculated_at IS NULL
+                WHERE satellite_mission = 'NISAR' AND statistics_calculated_at IS NULL
                 """);
     }
 
@@ -1000,7 +1020,7 @@ public class InSAR4SMResultRepository {
 
                 FROM soil_moisture_results
 
-                WHERE statistics_calculated_at IS NOT NULL
+                WHERE satellite_mission = 'NISAR' AND statistics_calculated_at IS NOT NULL
 
                 AND valid_pixel_count > 0
                 """);
@@ -1047,11 +1067,7 @@ public class InSAR4SMResultRepository {
                     COUNT(*)
                         AS available_results,
 
-                    COUNT(DISTINCT aoi_id) FILTER (
-
-                        WHERE satellite_mission = 'SENTINEL_1'
-
-                    ) AS sentinel_1_aois,
+                    0::bigint AS sentinel_1_aois,
 
                     COUNT(DISTINCT aoi_id) FILTER (
 
@@ -1061,19 +1077,19 @@ public class InSAR4SMResultRepository {
 
                     COUNT(*) FILTER (
 
-                        WHERE statistics_calculated_at IS NOT NULL
+                        WHERE satellite_mission = 'NISAR' AND statistics_calculated_at IS NOT NULL
 
                     ) AS results_with_statistics,
 
                     COUNT(*) FILTER (
 
-                        WHERE statistics_calculated_at IS NULL
+                        WHERE satellite_mission = 'NISAR' AND statistics_calculated_at IS NULL
 
                     ) AS results_without_statistics,
 
                     COUNT(*) FILTER (
 
-                        WHERE statistics_calculated_at IS NOT NULL
+                        WHERE satellite_mission = 'NISAR' AND statistics_calculated_at IS NOT NULL
 
                         AND valid_pixel_count > 0
 
@@ -1086,6 +1102,7 @@ public class InSAR4SMResultRepository {
                         AS latest_registered_at
 
                 FROM soil_moisture_results
+                WHERE satellite_mission = 'NISAR'
                 """,
 
                 (rs, rowNumber) ->

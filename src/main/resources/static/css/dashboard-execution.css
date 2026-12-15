@@ -13,3 +13,22 @@
     #execution .toolbar > label { flex-basis: 100%; }
     #execution .section-title { flex-wrap: wrap; }
 }
+
+#execution .card { min-width: 0; }
+#execution .exec-mission-label { display: flex; flex: 1 1 140px; flex-direction: column; gap: 5px; }
+#execution .exec-mission-label strong { display: flex; align-items: center; min-height: 39px; padding: 8px 10px; background: #edf4f8; border: 1px solid var(--control-border); border-radius: 6px; color: var(--ink); }
+#execution #exec-start:not(:disabled), #execution #exec-resume:not(:disabled), #execution #exec-replace:not(:disabled) { background: #17677b; color: #fff; border-color: #17677b; }
+#execution #exec-start:not(:disabled):hover, #execution #exec-resume:not(:disabled):hover, #execution #exec-replace:not(:disabled):hover { background: #11586a; }
+#execution #exec-pause:not(:disabled) { background: #fff4dc; color: #754d08; border-color: #d3a75d; }
+#execution #exec-pause:not(:disabled):hover { background: #f7e5bc; }
+#execution #exec-cancel:not(:disabled) { background: #fff; color: #a33b3b; border-color: #c97b7b; }
+#execution #exec-cancel:not(:disabled):hover { background: #fbe8e8; }
+#execution #exec-start:disabled, #execution #exec-resume:disabled, #execution #exec-replace:disabled, #execution #exec-pause:disabled, #execution #exec-cancel:disabled { background: #e7edf2; color: #536777; border-color: #bfcdd7; opacity: 1; }
+#exec-map-host .map-display-toolbar, #exec-map-host .map-display-switch, #exec-map-host .legend, #exec-map-host #map-legend { display: none !important; }
+#exec-map-host .map-card { margin-top: 12px; box-shadow: none; }
+#exec-map-host #map { background: #dbeaf4; }
+#exec-running-aoi { color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
+#exec-job-status, #exec-progress-title { color: var(--ink); font-weight: 600; }
+#exec-message, #exec-auth { white-space: pre-wrap; }
+#exec-message:empty, #exec-auth:empty, #exec-running-aoi:empty { display: none; }
+@media (max-width: 720px) { #execution .exec-mission-label { flex-basis: 100%; } #execution .toolbar > button { flex: 1 1 auto; } #exec-map-host .map-card { padding: 9px; } }

@@ -99,3 +99,8 @@ p {
     margin-top: 18px;
 }
 
+
+main, .panel, .card, .metric { min-width: 0; }
+.topbar > div, .section-title > div { min-width: 0; }
+.connection { flex-shrink: 0; }
+@media (max-width: 720px) { .topbar, .section-title { flex-wrap: wrap; } }

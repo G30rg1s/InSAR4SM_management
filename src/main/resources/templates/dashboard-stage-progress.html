@@ -1,65 +1,29 @@
 <template xmlns:th="http://www.thymeleaf.org" th:fragment="content" id="stage-progress-template">
 
-  <div class="stage-progress-card">
+    <div class="stage-progress-card">
 
-    <div class="stage-progress-heading">
+        <div class="stage-progress-heading">
+            <strong class="stage-progress-name">Stage</strong>
+            <span class="stage-progress-percentage">—</span>
+        </div>
 
-      <strong class="stage-progress-name">
-        Stage
-      </strong>
+        <progress class="stage-progress-meter"
+                  aria-label="Measured stage progress"
+                  max="100">
+        </progress>
 
-      <span class="stage-progress-percentage">
-                —
-            </span>
+        <div class="stage-progress-details">
+            <span data-stage-field="count">—</span>
+            <span data-stage-field="speed">—</span>
+        </div>
 
-    </div>
+        <div class="stage-progress-details">
+            <span>Elapsed: <strong data-stage-field="elapsed">—</strong></span>
+            <span>ETA: <strong data-stage-field="eta">—</strong></span>
+        </div>
 
-    <progress class="stage-progress-meter"
-              aria-label="Stage completion"
-              max="100"
-              value="0">
-    </progress>
-
-    <div class="stage-progress-details">
-
-            <span data-stage-field="count">
-                —
-            </span>
-
-      <span data-stage-field="speed">
-                —
-            </span>
+        <p class="stage-progress-message small muted" role="status">Awaiting progress data.</p>
 
     </div>
-
-    <div class="stage-progress-details">
-
-            <span>
-
-                Elapsed:
-
-                <strong data-stage-field="elapsed">
-                    —
-                </strong>
-
-            </span>
-
-      <span>
-
-                ETA:
-
-                <strong data-stage-field="eta">
-                    —
-                </strong>
-
-            </span>
-
-    </div>
-
-    <p class="stage-progress-message small muted">
-      Ready
-    </p>
-
-  </div>
 
 </template>

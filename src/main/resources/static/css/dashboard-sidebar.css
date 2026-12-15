@@ -92,3 +92,11 @@
     padding: 10px;
 }
 
+
+body .sidebar { background-color: var(--nav, #142b3c); color: var(--nav-text, #eaf1f6); overflow-y: auto; }
+.sidebar .nav { background-color: transparent; color: #d7e4ed; }
+.sidebar .nav:hover, .sidebar .nav.active { background-color: var(--nav-active, #28485b); color: #fff; }
+.sidebar .brand strong { color: #fff; }
+.sidebar .brand small, .sidebar .side-footer { color: #b9ccd8; }
+.sidebar .nav-label { color: #a9bfce; }
+.sidebar .brand-mark { flex-shrink: 0; }

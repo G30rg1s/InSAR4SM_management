@@ -101,9 +101,10 @@ public class InSAR4SMExecutionConfigurationValidator {
         InSAR4SMExecutionConfiguration.SatelliteMission mission =
                 configuration.getSatelliteMission();
 
-        if (mission == null) {
+        if (mission != InSAR4SMExecutionConfiguration
+                .SatelliteMission.NISAR) {
 
-            errors.add("Satellite mission is required.");
+            errors.add("Only NISAR is supported.");
         }
     }
 

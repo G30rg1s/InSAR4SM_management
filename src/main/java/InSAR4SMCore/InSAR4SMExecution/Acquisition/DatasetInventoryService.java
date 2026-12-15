@@ -202,7 +202,7 @@ public class DatasetInventoryService {
     public DatasetInventoryService(
             JdbcTemplate jdbcTemplate,
 
-            @Value("${insar4sm.execution.management-data-directory:data}")
+            @Value("${insar4sm.execution.management-data-directory:/app/data}")
             String sharedDataDirectory) {
 
         this.jdbcTemplate = jdbcTemplate;
@@ -333,6 +333,12 @@ public class DatasetInventoryService {
                 resolveDatasetPath(
                         registration.relativePath()
                 );
+
+        String canonicalPath = sharedDataDirectory.relativize(datasetPath)
+                .toString().replace('\\', '/');
+        if (!canonicalPath.equals(registration.relativePath())) {
+            throw new IllegalArgumentException("Dataset path must be canonical.");
+        }
 
         verifyIntegrity(datasetPath, registration.sizeBytes(), registration.checksum());
 
@@ -610,6 +616,10 @@ public class DatasetInventoryService {
 
         Objects.requireNonNull(requirement);
 
+        if (requirement.datasetType() == DatasetType.SENTINEL_1) {
+            return List.of();
+        }
+
         GeographicCoverage coverage =
                 requirement.requiredCoverage();
 
@@ -624,6 +634,16 @@ public class DatasetInventoryService {
                         AND status = 'AVAILABLE'
 
                         AND compatibility_key = ?
+
+                        AND NOT (
+                            split_part(relative_path, '/', 1) IN ('dem', 'era5', 'sar')
+                            AND split_part(relative_path, '/', 2) = 'batches'
+                        )
+                        AND NOT (
+                            split_part(relative_path, '/', 1) = 'sar'
+                            AND split_part(relative_path, '/', 3) = 'NISAR'
+                            AND position('_batch_' in split_part(relative_path, '/', 4)) > 0
+                        )
 
                         AND min_longitude <= ?
 
@@ -993,8 +1013,14 @@ public class DatasetInventoryService {
     public DryAcquisitionSearchService.InputDescriptor toInputDescriptor(
             DatasetRecord dataset) {
         Objects.requireNonNull(dataset);
-        if (dataset.status() != DatasetStatus.AVAILABLE) {
-            throw new IllegalStateException("Dataset is not available.");
+        DatasetRecord current = findById(dataset.id())
+                .orElseThrow(() -> new IllegalStateException("Dataset not found."));
+        if (current.status() != DatasetStatus.AVAILABLE
+                || dataset.status() != DatasetStatus.AVAILABLE
+                || !Objects.equals(current.relativePath(), dataset.relativePath())
+                || !Objects.equals(current.sizeBytes(), dataset.sizeBytes())
+                || !Objects.equals(current.checksum(), dataset.checksum())) {
+            throw new IllegalStateException("Dataset is not available or has changed.");
         }
         Path path = resolveDatasetPath(dataset.relativePath());
         verifyIntegrity(path, dataset.sizeBytes(), dataset.checksum());
@@ -1003,6 +1029,136 @@ public class DatasetInventoryService {
         return new DryAcquisitionSearchService.InputDescriptor(
                 "/data/" + relative, normalizeChecksum(dataset.checksum()),
                 dataset.sizeBytes());
+    }
+
+
+    public DatasetRecord registerBatchArtifact(
+            UUID batchId, DatasetType type, String source, String compatibilityKey,
+            String aoiCode, String trackId, String polarization,
+            String productVersion, GeographicCoverage coverage,
+            Instant acquisitionStart, Instant acquisitionEnd,
+            Instant downloadedAt, Instant validatedAt,
+            String relativePath, long sizeBytes, String sha256) {
+
+        Objects.requireNonNull(batchId, "Batch ID is required.");
+        Objects.requireNonNull(type, "Dataset type is required.");
+        requireText(compatibilityKey, "Dataset compatibility key");
+
+        Path path = resolveDatasetPath(relativePath);
+        String normalized = sharedDataDirectory.relativize(path)
+                .toString().replace('\\', '/');
+
+        if (!isBatchArtifactPath(batchId, type, normalized)) {
+            throw new IllegalArgumentException("Dataset does not belong to the active batch.");
+        }
+
+        return registerArtifact(type, source,
+                "batch:" + batchId + ":" + compatibilityKey,
+                aoiCode, trackId, polarization, productVersion, coverage,
+                acquisitionStart, acquisitionEnd, downloadedAt, validatedAt,
+                normalized, sizeBytes, sha256);
+    }
+
+    public boolean isBatchArtifactPath(
+            UUID batchId, DatasetType type, String relativePath) {
+
+        Objects.requireNonNull(batchId, "Batch ID is required.");
+        Objects.requireNonNull(type, "Dataset type is required.");
+        Path path = resolveDatasetPath(relativePath);
+        Path relative = sharedDataDirectory.relativize(path);
+        String id = batchId.toString();
+
+        return switch (type) {
+            case DEM -> relative.startsWith(Path.of("dem", "batches", id))
+                    && relative.getNameCount() > 3;
+            case ERA5_LAND -> relative.startsWith(Path.of("era5", "batches", id))
+                    && relative.getNameCount() > 3;
+            case NISAR -> (relative.startsWith(Path.of("sar", "batches", id))
+                    && relative.getNameCount() > 3)
+                    || (relative.getNameCount() == 5
+                    && "sar".equals(relative.getName(0).toString())
+                    && "NISAR".equals(relative.getName(2).toString())
+                    && relative.getName(3).toString().endsWith("_batch_" + id));
+            default -> false;
+        };
+    }
+
+    private static final String BATCH_DATASET_CONDITION = """
+            (
+                (dataset_type = 'DEM' AND relative_path LIKE ?)
+                OR (dataset_type = 'ERA5_LAND' AND relative_path LIKE ?)
+                OR (dataset_type = 'NISAR' AND relative_path LIKE ?)
+                OR (dataset_type = 'NISAR'
+                    AND split_part(relative_path, '/', 1) = 'sar'
+                    AND split_part(relative_path, '/', 3) = 'NISAR'
+                    AND right(split_part(relative_path, '/', 4), 43) = ?
+                    AND split_part(relative_path, '/', 5) <> ''
+                    AND split_part(relative_path, '/', 6) = '')
+            )
+            """;
+
+    private static Object[] batchPathParameters(UUID batchId) {
+        String id = Objects.requireNonNull(batchId, "Batch ID is required.").toString();
+        return new Object[]{
+                "dem/batches/" + id + "/%",
+                "era5/batches/" + id + "/%",
+                "sar/batches/" + id + "/%",
+                "_batch_" + id
+        };
+    }
+
+    public List<DatasetRecord> findBatchDatasets(UUID batchId) {
+        return jdbcTemplate.query(
+                "SELECT * FROM dataset_inventory WHERE " + BATCH_DATASET_CONDITION
+                        + " ORDER BY registered_at DESC",
+                DATASET_ROW_MAPPER, batchPathParameters(batchId));
+    }
+
+    public List<DatasetRecord> findAvailableBatchDatasets(UUID batchId) {
+        return jdbcTemplate.query(
+                "SELECT * FROM dataset_inventory WHERE status = 'AVAILABLE' AND "
+                        + BATCH_DATASET_CONDITION + " ORDER BY registered_at DESC",
+                DATASET_ROW_MAPPER, batchPathParameters(batchId));
+    }
+
+    public DryAcquisitionSearchService.InputDescriptor toBatchInputDescriptor(
+            UUID batchId, DatasetRecord dataset) {
+
+        Objects.requireNonNull(dataset, "Dataset is required.");
+        DatasetRecord current = findById(dataset.id())
+                .orElseThrow(() -> new IllegalStateException("Dataset not found."));
+
+        if (current.datasetType() != dataset.datasetType()
+                || !Objects.equals(current.relativePath(), dataset.relativePath())
+                || !Objects.equals(current.checksum(), dataset.checksum())
+                || !Objects.equals(current.sizeBytes(), dataset.sizeBytes())) {
+            throw new IllegalStateException("Dataset metadata changed; reload inventory record.");
+        }
+        if (!isBatchArtifactPath(batchId, current.datasetType(), current.relativePath())) {
+            throw new IllegalArgumentException("Dataset does not belong to the active batch.");
+        }
+        return toInputDescriptor(current);
+    }
+
+    public int markBatchUnavailable(UUID batchId) {
+        Object[] paths = batchPathParameters(batchId);
+        return jdbcTemplate.update(
+                "UPDATE dataset_inventory SET status = 'INVALID', updated_at = CURRENT_TIMESTAMP "
+                        + "WHERE status = 'AVAILABLE' AND " + BATCH_DATASET_CONDITION,
+                paths);
+    }
+
+    public int markBatchMissing(UUID batchId) {
+        for (DatasetRecord dataset : findBatchDatasets(batchId)) {
+            Path path = resolveDatasetPath(dataset.relativePath());
+            if (!Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IllegalStateException("Batch artifact has not been confirmed deleted.");
+            }
+        }
+        return jdbcTemplate.update(
+                "UPDATE dataset_inventory SET status = 'MISSING', updated_at = CURRENT_TIMESTAMP "
+                        + "WHERE status <> 'MISSING' AND " + BATCH_DATASET_CONDITION,
+                batchPathParameters(batchId));
     }
 
     public static String normalizeChecksum(String checksum) {
@@ -1135,6 +1291,10 @@ public class DatasetInventoryService {
                 registration.datasetType()
         );
 
+        if (registration.datasetType() == DatasetType.SENTINEL_1) {
+            throw new IllegalArgumentException("Only NISAR SAR datasets are supported.");
+        }
+
         Objects.requireNonNull(
                 registration.coverage()
         );
@@ -1233,11 +1393,7 @@ public class DatasetInventoryService {
             );
         }
 
-        if (registration.datasetType()
-                == DatasetType.SENTINEL_1
-
-                || registration.datasetType()
-                == DatasetType.NISAR) {
+        if (registration.datasetType() == DatasetType.NISAR) {
 
             requireText(
                     registration.trackId(),

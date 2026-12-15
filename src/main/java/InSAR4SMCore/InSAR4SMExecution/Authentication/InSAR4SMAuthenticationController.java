@@ -9,6 +9,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
+import java.util.Locale;
 import java.util.UUID;
 
 @RestController
@@ -65,11 +66,12 @@ public class InSAR4SMAuthenticationController {
             return sessionNotFound();
         }
 
-        if (sensor != null
-                && !sensor.equals("S1")
-                && !sensor.equals("NISAR")) {
+        String selectedSensor = sensor == null
+                ? "NISAR" : sensor.trim().toUpperCase(Locale.ROOT);
 
-            return badRequest("Unsupported satellite sensor.");
+        if (!selectedSensor.equals("NISAR")) {
+
+            return badRequest("Only NISAR is supported.");
         }
 
         if (!authenticationService.hasCredentials(sessionId)) {
@@ -85,7 +87,7 @@ public class InSAR4SMAuthenticationController {
             InSAR4SMContainerResult result =
                     authenticationService.authenticateSession(
                             sessionId,
-                            sensor
+                            selectedSensor
                     );
 
             InSAR4SMAuthenticationStatus status =
@@ -94,7 +96,9 @@ public class InSAR4SMAuthenticationController {
 
             boolean authenticated =
                     result.isSuccessful()
-                            && status.isFullyAuthenticated();
+                            && result.getImageId() != null
+                            && authenticationService.isVerifiedFor(
+                            sessionId, selectedSensor, result.getImageId());
 
             HttpStatus responseStatus;
 
@@ -112,14 +116,14 @@ public class InSAR4SMAuthenticationController {
                 responseStatus = HttpStatus.UNPROCESSABLE_ENTITY;
 
                 message =
-                        "Provider credentials must be verified or updated.";
+                        status.getNasaMessage() + " " + status.getCopernicusMessage();
 
             } else if (result.isAuthenticationFailed()) {
 
                 responseStatus = HttpStatus.BAD_GATEWAY;
 
                 message =
-                        "Provider authentication failed.";
+                        "Provider verification failed. Check connectivity or provider availability and retry.";
 
             } else if (result.isCancelled()) {
 
@@ -144,6 +148,9 @@ public class InSAR4SMAuthenticationController {
                             "success", authenticated,
                             "message", message,
                             "outcome", result.getOutcome(),
+                            "sensor", selectedSensor,
+                            "credentialsRejected", result.isCredentialsRequired(),
+                            "verified", authenticated,
                             "status", status
                     ));
 
@@ -220,7 +227,7 @@ public class InSAR4SMAuthenticationController {
                     .cacheControl(CacheControl.noStore())
                     .body(Map.of(
                             "sessionId", sessionId,
-                            "message", "Credentials updated successfully.",
+                            "message", "Credentials updated. Provider verification is required.",
                             "status", authenticationService
                                     .getAuthenticationStatus(sessionId)
                     ));
@@ -347,7 +354,7 @@ public class InSAR4SMAuthenticationController {
 
                         Map.entry(
                                 "supportedSensors",
-                                java.util.List.of("S1", "NISAR")
+                                java.util.List.of("NISAR")
                         )
                 ));
     }

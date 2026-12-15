@@ -33,6 +33,15 @@ public class InSAR4SMContainerConfiguration {
     @Value("${insar4sm.execution.remove-container-after-completion:true}")
     private boolean removeContainerAfterCompletion;
 
+    @Value("${insar4sm.execution.management-data-directory:/app/data}")
+    private String managementDataDirectory;
+
+    private static final String SUPPORTED_SENSOR = "NISAR";
+
+    private static final String NISAR_POLARIZATION = "HH";
+
+    private static final String BATCH_DIRECTORY_NAME = "batches";
+
     public String getImageName() {
         return imageName;
     }
@@ -73,6 +82,18 @@ public class InSAR4SMContainerConfiguration {
         return removeContainerAfterCompletion;
     }
 
+    public String getSupportedSensor() {
+        return SUPPORTED_SENSOR;
+    }
+
+    public String getNisarPolarization() {
+        return NISAR_POLARIZATION;
+    }
+
+    public String getManagementDataDirectory() {
+        return managementDataDirectory;
+    }
+
     public String getAoiDirectory() {
         return containerDataDirectory + "/aois";
     }
@@ -107,6 +128,69 @@ public class InSAR4SMContainerConfiguration {
 
     public String getInventoryDirectory() {
         return containerDataDirectory + "/inventory";
+    }
+
+    public String getDemBatchesDirectory() {
+        return getDemDirectory() + "/" + BATCH_DIRECTORY_NAME;
+    }
+
+    public String getEra5BatchesDirectory() {
+        return getEra5Directory() + "/" + BATCH_DIRECTORY_NAME;
+    }
+
+    public String getSarBatchesDirectory() {
+        return getSarDirectory() + "/" + BATCH_DIRECTORY_NAME;
+    }
+
+    public String getManagementAoiDirectory() {
+        return managementDataDirectory + "/aois";
+    }
+
+    public String getManagementSoilGridsDirectory() {
+        return managementDataDirectory + "/soilgrids";
+    }
+
+    public String getManagementDemDirectory() {
+        return managementDataDirectory + "/dem";
+    }
+
+    public String getManagementEra5Directory() {
+        return managementDataDirectory + "/era5";
+    }
+
+    public String getManagementSarDirectory() {
+        return managementDataDirectory + "/sar";
+    }
+
+    public String getManagementProcessingDirectory() {
+        return managementDataDirectory + "/processing";
+    }
+
+    public String getManagementResultsDirectory() {
+        return managementDataDirectory + "/results";
+    }
+
+    public String getManagementExecutionDirectory() {
+        return managementDataDirectory + "/executions";
+    }
+
+    public String getManagementInventoryDirectory() {
+        return managementDataDirectory + "/inventory";
+    }
+
+    public String getManagementDemBatchesDirectory() {
+        return getManagementDemDirectory()
+                + "/" + BATCH_DIRECTORY_NAME;
+    }
+
+    public String getManagementEra5BatchesDirectory() {
+        return getManagementEra5Directory()
+                + "/" + BATCH_DIRECTORY_NAME;
+    }
+
+    public String getManagementSarBatchesDirectory() {
+        return getManagementSarDirectory()
+                + "/" + BATCH_DIRECTORY_NAME;
     }
 
     public String[] getPythonBaseCommand() {

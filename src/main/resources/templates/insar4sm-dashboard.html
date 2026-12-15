@@ -1,4 +1,3 @@
-```
 <!doctype html>
 <html lang="en" xmlns:th="http://www.thymeleaf.org">
 
@@ -19,6 +18,10 @@
   <link rel="stylesheet"
         th:href="@{/css/dashboard.css}"
         href="/css/dashboard.css">
+
+  <link rel="stylesheet"
+        th:href="@{/css/dashboard-logs.css}"
+        href="/css/dashboard-logs.css">
 
   <script defer
           src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
@@ -49,9 +52,9 @@
 
     <div>
 
-            <span class="eyebrow">
-                INSAR4SM / MANAGEMENT
-            </span>
+      <span class="eyebrow">
+        INSAR4SM / MANAGEMENT
+      </span>
 
       <h1 id="page-title">
         Overview
@@ -61,8 +64,8 @@
 
     <span class="connection"
           id="connection">
-            Connecting…
-        </span>
+      Connecting…
+    </span>
 
   </header>
 
@@ -108,6 +111,12 @@
   <th:block th:replace="~{dashboard-system :: content}"></th:block>
 
   <!-- ============================================== -->
+  <!-- LOGS                                           -->
+  <!-- ============================================== -->
+
+  <th:block th:replace="~{dashboard-logs :: content}"></th:block>
+
+  <!-- ============================================== -->
   <!-- ACTIVE JOBS SUMMARY                            -->
   <!-- ============================================== -->
 
@@ -128,8 +137,7 @@
 <th:block th:replace="~{dashboard-stage-progress :: content}"></th:block>
 
 <th:block th:replace="~{dashboard-scientific-scripts :: content}"></th:block>
+
 </body>
 
 </html>
-
-

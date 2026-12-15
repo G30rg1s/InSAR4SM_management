@@ -65,8 +65,14 @@ function showPanel(name) {
     document.querySelectorAll('.nav').forEach(b => b.classList.toggle('active', b.dataset.panel === name));
     text('page-title', document.querySelector('[data-panel="' + name + '"]').textContent.trim());
     if (name === 'overview') refreshOverview();
+    refreshMapPresentation();
     if (name === 'explorer') openMap();
     else { ++state.mapSeq; clearTimeout(cellTimer); }
+    if (name === 'logs') {
+        refreshDiagnosticLogs();
+    } else {
+        stopDiagnosticLogs();
+    }
 }
 
 // Overview and inventory
@@ -115,7 +121,7 @@ async function refreshInventory() {
         const body = $('inventory-body'); body.replaceChildren();
         if (!rows.length) {
             const tr = document.createElement('tr');
-            textCell(tr, 'No AOIs found for the current filter.').colSpan = 10; body.append(tr);
+            textCell(tr, 'No AOIs found for the current filter.').colSpan = 5; body.append(tr);
         }
         for (const row of rows.slice(0, 50)) {
             const tr = document.createElement('tr');
@@ -123,7 +129,6 @@ async function refreshInventory() {
             textCell(tr, Number(row.lat).toFixed(4) + ', ' + Number(row.lon).toFixed(4));
             tagCell(tr, row.prepared === true);
             tagCell(tr, row.soilgrids_downloaded === true, true);
-            for (let i = 0; i < 5; i++) textCell(tr, 'Not tracked', 'unknown');
             const td = document.createElement('td'), button = document.createElement('button');
             button.className = 'secondary table-map'; button.textContent = 'View';
             button.onclick = () => { showPanel('explorer'); if (map) map.setView([row.lat, row.lon], 11); };
@@ -135,6 +140,39 @@ async function refreshInventory() {
 }
 
 // Leaflet map — no external basemap
+function executionMapActive() {
+    return Boolean($('exec-map-host')?.contains($('map')));
+}
+function mapVisible() {
+    return executionMapActive()
+        ? state.panel === 'execution' || state.panel === 'explorer'
+        : state.panel === 'explorer';
+}
+function refreshMapPresentation() {
+    const execution = executionMapActive();
+    const card = $('map')?.closest('.map-card');
+    if (!card) return;
+    const toolbar = card.querySelector('.map-display-toolbar');
+    if (toolbar) toolbar.hidden = execution;
+    const legend = $('map-legend');
+    if (legend) legend.hidden = execution;
+    if (cellsLayer) {
+        cellsLayer.setStyle(cellStyle);
+        cellsLayer.eachLayer(layer => {
+            const p = layer.feature.properties;
+            const tip = document.createElement('span');
+            tip.textContent = cellTooltip(p);
+            layer.setTooltipContent(tip);
+        });
+    }
+}
+function cellTooltip(p) {
+    const base = p.code + ' · ' + Number(p.landPercentage).toFixed(1) + '% land';
+    return executionMapActive() ? base : base +
+        ' · AOI: ' + (p.prepared ? 'available' : 'missing') +
+        ' · SoilGrids: ' + (p.soilgridsDownloaded ? 'available' : 'missing');
+}
+
 function countryStyle(feature) {
     const picked = state.country === feature.properties.code;
     return {color: picked ? '#527ba0' : '#8297a5', weight: picked ? 1.7 : 1,
@@ -142,6 +180,9 @@ function countryStyle(feature) {
 }
 function cellStyle(feature) {
     const p = feature.properties, picked = state.selected.has(Number(p.id));
+    if (executionMapActive()) return {color: picked ? colors.selected : '#788b92',
+        weight: picked ? 2 : 0.7, fillColor: picked ? colors.selected : '#c7ced3',
+        fillOpacity: picked ? 0.85 : 0.55, opacity: 1};
     const aoi = p.prepared === true, soil = p.soilgridsDownloaded === true;
     let fill = colors.missing;
     if (state.mode === 'aoi' && aoi) fill = colors.aoi;
@@ -233,8 +274,7 @@ function openMap() {
         cellsLayer = L.geoJSON(null, {style: cellStyle, onEachFeature: (f, layer) => {
             const p = f.properties, id = Number(p.id);
             const tip = document.createElement('span');
-            tip.textContent = p.code + ' · ' + Number(p.landPercentage).toFixed(1) + '% land' +
-                ' · AOI: ' + (p.prepared ? 'available' : 'missing') + ' · SoilGrids: ' + (p.soilgridsDownloaded ? 'available' : 'missing');
+            tip.textContent = cellTooltip(p);
             layer.bindTooltip(tip, {sticky: true});
             layer.on('click', () => {
                 toggleManualCell(id, p.code);
@@ -244,7 +284,8 @@ function openMap() {
         map.on('moveend', () => scheduleCells());
     }
     requestAnimationFrame(() => {
-        if (state.panel !== 'explorer') return;
+        if (!mapVisible()) return;
+        refreshMapPresentation();
         map.invalidateSize({pan: false});
         if (!state.countriesLoaded) loadCountries();
         scheduleCells();
@@ -271,7 +312,7 @@ function scheduleCells(delay = 180) {
     clearTimeout(cellTimer); cellTimer = setTimeout(loadCells, delay);
 }
 async function loadCells() {
-    if (!map || state.panel !== 'explorer') return;
+    if (!map || !mapVisible()) return;
     const seq = ++state.mapSeq;
     if (!state.availability?.gridAvailable || state.availability.gridRunning) {
         cellsLayer.clearLayers(); text('map-status', 'Initialize the European grid to display AOIs.'); return;
@@ -285,7 +326,7 @@ async function loadCells() {
     }
     try {
         const data = await api('/cells?' + new URLSearchParams({west, east, south, north}));
-        if (seq !== state.mapSeq || state.panel !== 'explorer') return;
+        if (seq !== state.mapSeq || !mapVisible()) return;
         cellsLayer.clearLayers();
         if (data.limited) { text('map-status', 'Too many visible AOIs. Zoom in further.'); return; }
         cellsLayer.addData(data); cellsLayer.bringToFront();
@@ -515,7 +556,7 @@ function renderAvailability(a) {
         (!old || !old.administrativeAvailable)) {
         loadAdministrativeChildren(state.countrySeq, null, 0);
     }
-    if (state.panel === 'explorer') {
+    if (mapVisible()) {
         if (!state.countriesLoaded) loadCountries();
         if (!old || old.gridAvailable !== a.gridAvailable || old.gridRunning !== a.gridRunning) scheduleCells();
     }
@@ -546,7 +587,8 @@ function progressMeter(meter, p, status) {
     const known = p.percentage != null && Number.isFinite(Number(p.percentage));
     if (known) meter.value = Math.max(0, Math.min(100, Number(p.percentage)));
     else if (status === 'RUNNING') meter.removeAttribute('value');
-    else meter.value = 0;
+    else { meter.removeAttribute('value'); meter.hidden = true; }
+    if (known || status === 'RUNNING') meter.hidden = false;
     return known ? Number(p.percentage).toFixed(1) + '%' : status === 'RUNNING' ? 'In progress' : '—';
 }
 function countText(p) {
@@ -598,8 +640,8 @@ function displayedFileProgress(snapshot, stageKey) {
     // GeographicFileService reports SKIPPED after successful cache validation.
     // Do not change the original snapshot or invent a new download rate.
     const message = stageKey.endsWith('Extraction') ? 'Existing validated files reused.' : 'Existing validated archive reused.';
-    return {...snapshot, status: 'COMPLETED', percentage: 100, unitsPerSecond: 0,
-        estimatedRemainingSeconds: 0, message: message + (snapshot.message ? ' ' + snapshot.message : '')};
+    return {...snapshot, status: 'COMPLETED', percentage: 100, unitsPerSecond: null,
+        estimatedRemainingSeconds: null, message: message + (snapshot.message ? ' ' + snapshot.message : '')};
 }
 function renderStage(host, snapshot, stageKey = host.dataset.stageProgress) {
     if (!snapshot) { host.replaceChildren(); return; }
@@ -673,10 +715,10 @@ async function poll() {
             overviewRefreshing = true;
             refreshOverview().finally(() => { overviewRefreshing = false; });
         }
-        if (state.panel === 'explorer' && (changed || now - lastMapRefresh >= 10000)) {
+        if (mapVisible() && (changed || now - lastMapRefresh >= 10000)) {
             lastMapRefresh = now; scheduleCells();
         }
-        if (state.panel === 'explorer' && !state.countriesLoaded) loadCountries();
+        if (mapVisible() && !state.countriesLoaded) loadCountries();
     } catch (error) {
         console.error('Dashboard polling failed:', error);
         connected(false); state.availability = null; renderButtons();
@@ -723,6 +765,189 @@ async function startJob(path) {
     finally { state.submitting.delete(group); renderButtons(); poll(); }
 }
 
+// ============================================================================
+// Diagnostic logs — independent of geographic and scientific job polling
+// ============================================================================
+const diagnosticLogs = {
+    lines: [],
+    source: null,
+    limit: null,
+    timer: null,
+    request: null,
+    generation: 0
+};
+
+function diagnosticLevel(line) {
+    if (line.startsWith('{')) {
+        try {
+            const level = JSON.parse(line).level;
+            if (typeof level === 'string') {
+                return level.toUpperCase().replace(/^WARN$/, 'WARNING');
+            }
+        } catch (_) {
+            // A partial or non-JSON line remains plain text.
+        }
+    }
+    const match = line.match(/^\S+\s+(TRACE|DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL)\b/i);
+    return match ? match[1].toUpperCase().replace(/^WARN$/, 'WARNING') : '';
+}
+
+function renderDiagnosticLogs() {
+    const output = $('logs-output');
+    const level = $('logs-level').value;
+    const search = $('logs-search').value.trim().toLowerCase();
+    const fragment = document.createDocumentFragment();
+    const previousScroll = output.scrollTop;
+    let displayed = 0;
+    let inheritedLevel = '';
+
+    for (const line of diagnosticLogs.lines) {
+        const detectedLevel = diagnosticLevel(line);
+        if (detectedLevel) {
+            inheritedLevel = detectedLevel;
+        }
+        const actualLevel = detectedLevel || inheritedLevel;
+        if (level !== 'all' && actualLevel !== level) {
+            continue;
+        }
+        if (search && !line.toLowerCase().includes(search)) {
+            continue;
+        }
+        const row = document.createElement('span');
+        row.className = 'log-line' + (actualLevel ? ' log-' + actualLevel.toLowerCase() : '');
+        row.textContent = line;
+        fragment.append(row, document.createTextNode('\n'));
+        displayed++;
+    }
+
+    output.replaceChildren(fragment);
+    if (!displayed) {
+        output.textContent = diagnosticLogs.lines.length ? 'No matching log lines.' : 'No logs available.';
+    }
+    output.scrollTop = $('logs-scroll').checked ? output.scrollHeight : previousScroll;
+    text('logs-count', displayed + ' / ' + diagnosticLogs.lines.length + ' loaded lines');
+    $('logs-download').disabled = diagnosticLogs.lines.length === 0;
+}
+
+function stopDiagnosticLogs() {
+    clearTimeout(diagnosticLogs.timer);
+    diagnosticLogs.timer = null;
+    diagnosticLogs.generation++;
+    if (diagnosticLogs.request) {
+        diagnosticLogs.request.abort();
+        diagnosticLogs.request = null;
+    }
+}
+
+function scheduleDiagnosticLogs() {
+    clearTimeout(diagnosticLogs.timer);
+    if (state.panel === 'logs' && $('logs-live').checked && !document.hidden) {
+        diagnosticLogs.timer = setTimeout(refreshDiagnosticLogs, 2000);
+    }
+}
+
+async function refreshDiagnosticLogs() {
+    if (state.panel !== 'logs' || document.hidden || diagnosticLogs.request) {
+        return;
+    }
+    clearTimeout(diagnosticLogs.timer);
+    const source = $('logs-source').value;
+    const limit = $('logs-limit').value;
+    const generation = ++diagnosticLogs.generation;
+    const controller = new AbortController();
+    diagnosticLogs.request = controller;
+    const deadline = setTimeout(() => controller.abort(), 15000);
+    try {
+        const query = new URLSearchParams({source, lines: limit});
+        const response = await fetch('/api/logs?' + query, {
+            cache: 'no-store',
+            signal: controller.signal,
+            headers: {Accept: 'application/json'}
+        });
+        if (!response.ok) {
+            throw new Error('HTTP ' + response.status);
+        }
+        const data = await response.json();
+        if (!data || !Array.isArray(data.lines) || !data.lines.every(line => typeof line === 'string') ||
+            typeof data.available !== 'boolean' || String(data.source).toLowerCase() !== source) {
+            throw new Error('Invalid log API response');
+        }
+        if (generation !== diagnosticLogs.generation || state.panel !== 'logs') {
+            return;
+        }
+        diagnosticLogs.lines = data.lines;
+        diagnosticLogs.source = source;
+        diagnosticLogs.limit = limit;
+        renderDiagnosticLogs();
+        const timestamp = new Date(data.readAt);
+        const updated = Number.isFinite(timestamp.getTime()) ? timestamp.toLocaleTimeString('en-GB') : 'just now';
+        text('logs-status', !data.available ? 'Log file not available yet.' :
+            'Updated ' + updated + (data.truncated ? ' · Showing recent lines only.' : ''));
+    } catch (error) {
+        if (generation === diagnosticLogs.generation) {
+            text('logs-status', 'Log refresh failed: ' + (error.name === 'AbortError' ? 'Request timed out' : error.message) +
+                (diagnosticLogs.lines.length ? ' · Showing previously loaded lines.' : ''));
+        }
+    } finally {
+        clearTimeout(deadline);
+        if (generation === diagnosticLogs.generation) {
+            diagnosticLogs.request = null;
+            scheduleDiagnosticLogs();
+        }
+    }
+}
+
+function resetDiagnosticLogs() {
+    stopDiagnosticLogs();
+    diagnosticLogs.lines = [];
+    diagnosticLogs.source = null;
+    diagnosticLogs.limit = null;
+    renderDiagnosticLogs();
+    text('logs-status', 'Loading logs…');
+    refreshDiagnosticLogs();
+}
+
+function downloadDiagnosticLogs() {
+    if (!diagnosticLogs.lines.length || !diagnosticLogs.source) {
+        return;
+    }
+    const blob = new Blob([diagnosticLogs.lines.join('\n') + '\n'], {type: 'text/plain;charset=utf-8'});
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'insar4sm-' + diagnosticLogs.source + '-' + new Date().toISOString().replace(/[:.]/g, '-') + '.log';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function bindDiagnosticLogs() {
+    $('logs-refresh').addEventListener('click', () => {
+        stopDiagnosticLogs();
+        refreshDiagnosticLogs();
+    });
+    $('logs-source').addEventListener('change', resetDiagnosticLogs);
+    $('logs-limit').addEventListener('change', resetDiagnosticLogs);
+    $('logs-level').addEventListener('change', renderDiagnosticLogs);
+    $('logs-search').addEventListener('input', renderDiagnosticLogs);
+    $('logs-scroll').addEventListener('change', renderDiagnosticLogs);
+    $('logs-live').addEventListener('change', () => {
+        clearTimeout(diagnosticLogs.timer);
+        if ($('logs-live').checked) {
+            refreshDiagnosticLogs();
+        }
+    });
+    $('logs-download').addEventListener('click', downloadDiagnosticLogs);
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+            stopDiagnosticLogs();
+        } else if (state.panel === 'logs' && $('logs-live').checked) {
+            refreshDiagnosticLogs();
+        }
+    });
+}
+
 // Event bindings
 document.querySelectorAll('.nav').forEach(b => b.onclick = () => showPanel(b.dataset.panel));
 $('refresh-overview').onclick = refreshOverview;
@@ -738,4 +963,7 @@ document.querySelectorAll('[data-job]').forEach(b => b.onclick = () => startJob(
 $('geographic-initialization').addEventListener('toggle', () => {
     if (map && state.panel === 'explorer') requestAnimationFrame(() => map.invalidateSize({pan: false}));
 });
-setMode('aoi'); redrawSelection(); poll();
+bindDiagnosticLogs();
+setMode('aoi');
+redrawSelection();
+poll();

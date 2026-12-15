@@ -20,7 +20,6 @@ public class InSAR4SMExecutionConfiguration {
     }
 
     public enum SatelliteMission {
-        SENTINEL_1,
         NISAR
     }
 
@@ -28,7 +27,7 @@ public class InSAR4SMExecutionConfiguration {
             TargetDateMode.CURRENT_DATE;
 
     private SatelliteMission satelliteMission =
-            SatelliteMission.SENTINEL_1;
+            SatelliteMission.NISAR;
 
     private LocalDate targetDate;
 
@@ -47,7 +46,7 @@ public class InSAR4SMExecutionConfiguration {
                 targetDateMode,
                 targetDate,
                 minimumDryAcquisitions,
-                SatelliteMission.SENTINEL_1
+                SatelliteMission.NISAR
         );
     }
 
@@ -86,10 +85,10 @@ public class InSAR4SMExecutionConfiguration {
     public void setSatelliteMission(
             SatelliteMission satelliteMission) {
 
-        if (satelliteMission == null) {
+        if (satelliteMission != SatelliteMission.NISAR) {
 
             throw new IllegalArgumentException(
-                    "Satellite mission is required."
+                    "Only NISAR is supported."
             );
         }
 

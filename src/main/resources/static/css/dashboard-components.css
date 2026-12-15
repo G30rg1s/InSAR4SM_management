@@ -117,3 +117,9 @@ td.unknown {
     font-size: 11px;
 }
 
+
+button.secondary:not(:disabled) { border-color: var(--control-border); }
+.toolbar input:disabled, .toolbar select:disabled { background: #e7edf2; color: #536777; opacity: 1; }
+.toolbar > label { min-width: 0; }
+.table-wrap { max-width: 100%; }
+.tag.missing { color: #536777; }

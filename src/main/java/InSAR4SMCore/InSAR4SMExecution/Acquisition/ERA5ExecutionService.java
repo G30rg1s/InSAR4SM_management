@@ -391,4 +391,92 @@ public class ERA5ExecutionService {
             );
         }
     }
+
+    public InSAR4SMContainerResult acquireBatch(
+            String executionId, UUID batchId, String aoiCode,
+            String batchAoiFile, Instant start, Instant end,
+            String pinnedImageId, UUID authenticationSessionId,
+            Consumer<String> logConsumer) {
+
+        validateAuthenticationSession(authenticationSessionId);
+        Objects.requireNonNull(logConsumer, "Log consumer is required.");
+        java.nio.file.Path root = java.nio.file.Path.of(
+                configuration.getContainerDataDirectory()).normalize();
+        java.nio.file.Path path = java.nio.file.Path.of(
+                Objects.requireNonNull(batchAoiFile, "Batch AOI file is required."));
+        if (!path.isAbsolute() || !path.equals(path.normalize())
+                || !path.startsWith(root) || path.equals(root)
+                || !path.toString().endsWith(".geojson")) {
+            throw new IllegalArgumentException("Invalid batch AOI file path.");
+        }
+        List<String> arguments = new java.util.ArrayList<>(batchArguments(
+                "era5-batch-acquire", batchId, aoiCode, start, end));
+        arguments.add("--batch-aoi-file");
+        arguments.add(batchAoiFile);
+        InSAR4SMCredentials credentials = authenticationService.getCredentials(
+                authenticationSessionId);
+        try {
+            InSAR4SMContainerResult result = containerService.executeAuthenticated(
+                    executionId, arguments, pinnedImageId, logConsumer,
+                    credentials.getNasaUsername(), credentials.getNasaPassword(),
+                    credentials.getCopernicusApiToken());
+            logExecutionResult(aoiCode, result);
+            return result;
+        } finally {
+            credentials.clear();
+        }
+    }
+
+    public InSAR4SMContainerResult assessBatchCoverage(
+            String executionId, UUID batchId, String aoiCode,
+            Instant start, Instant end, String pinnedImageId,
+            Consumer<String> logConsumer) {
+        return containerService.execute(executionId, batchArguments(
+                        "era5-batch-coverage", batchId, aoiCode, start, end),
+                pinnedImageId, Objects.requireNonNull(logConsumer));
+    }
+
+    public InSAR4SMContainerResult executeFromBatch(
+            String executionId, UUID batchId, String aoiCode,
+            Instant start, Instant end, String pinnedImageId,
+            Consumer<String> logConsumer) {
+        return containerService.execute(executionId, batchArguments(
+                        "era5-batch-local", batchId, aoiCode, start, end),
+                pinnedImageId, Objects.requireNonNull(logConsumer));
+    }
+
+    private List<String> batchArguments(String operation, UUID batchId,
+                                        String aoiCode, Instant start, Instant end) {
+        Objects.requireNonNull(batchId, "Batch ID is required.");
+        validateAoiCode(aoiCode);
+        validateDateTimeRange(start, end);
+        start = start.truncatedTo(ChronoUnit.SECONDS);
+        end = end.truncatedTo(ChronoUnit.SECONDS);
+        if (!start.isBefore(end)) {
+            throw new IllegalArgumentException(
+                    "ERA5 period must remain valid at second precision.");
+        }
+        return List.of(operation, "--aoi", aoiCode,
+                "--batch-id", batchId.toString(),
+                "--start", PYTHON_DATE_FORMAT.format(start),
+                "--end", PYTHON_DATE_FORMAT.format(end));
+    }
+
+    public String getBatchEra5DirectoryPath(UUID batchId) {
+        return configuration.getEra5BatchesDirectory() + "/"
+                + Objects.requireNonNull(batchId, "Batch ID is required.");
+    }
+
+    public String getBatchEra5FilePath(UUID batchId) {
+        return getBatchEra5DirectoryPath(batchId) + "/ERA5/merged_ERA5.nc";
+    }
+
+    public String getManagementBatchEra5DirectoryPath(UUID batchId) {
+        return configuration.getManagementEra5BatchesDirectory() + "/"
+                + Objects.requireNonNull(batchId, "Batch ID is required.");
+    }
+
+    public String getManagementBatchEra5FilePath(UUID batchId) {
+        return getManagementBatchEra5DirectoryPath(batchId) + "/ERA5/merged_ERA5.nc";
+    }
 }

@@ -119,8 +119,20 @@ public class InSAR4SMProcessingService {
             String pinnedImageId,
             Consumer<String> logConsumer) {
 
+        return executeWithManifest(executionId, drySearchResult, null,
+                pinnedImageId, logConsumer);
+    }
+
+    public ProcessingRun executeWithManifest(
+            String executionId,
+            DryAcquisitionSearchResult drySearchResult,
+            UUID batchId,
+            String pinnedImageId,
+            Consumer<String> logConsumer) {
+
         validateExecutionId(executionId);
         validateDrySearchResult(drySearchResult);
+        validateBatchInputs(drySearchResult, batchId);
         if (!executionId.equals(drySearchResult.executionId())) {
             throw new IllegalArgumentException("Execution ID mismatch.");
         }
@@ -152,7 +164,7 @@ public class InSAR4SMProcessingService {
                 UUID.randomUUID().toString();
 
         String relativeWorkspace =
-                "processing/"
+                (batchId == null ? "processing/" : "processing/batches/" + batchId + "/")
                         + aoiCode
                         + "/"
                         + sensor
@@ -213,7 +225,8 @@ public class InSAR4SMProcessingService {
                             pinnedImageId,
                             requestedAt,
                             relativeResultsDirectory,
-                            relativeResultManifestPath
+                            relativeResultManifestPath,
+                            batchId
                     );
 
             writeManifest(
@@ -330,7 +343,8 @@ public class InSAR4SMProcessingService {
             String pinnedImageId,
             Instant requestedAt,
             String relativeResultsDirectory,
-            String relativeResultManifestPath) {
+            String relativeResultManifestPath,
+            UUID batchId) {
 
         String aoiCode =
                 drySearchResult.aoiCode();
@@ -492,10 +506,9 @@ public class InSAR4SMProcessingService {
 
         manifest.put(
                 "demFile",
-                configuration.getDemDirectory()
-                        + "/"
-                        + aoiCode
-                        + "/dem.tif"
+                batchId == null
+                        ? configuration.getDemDirectory() + "/" + aoiCode + "/dem.tif"
+                        : configuration.getDemBatchesDirectory() + "/" + batchId + "/dem.tif"
         );
 
         manifest.put(
@@ -516,9 +529,9 @@ public class InSAR4SMProcessingService {
 
         manifest.put(
                 "era5Directory",
-                configuration.getEra5Directory()
-                        + "/"
-                        + aoiCode
+                batchId == null
+                        ? configuration.getEra5Directory() + "/" + aoiCode
+                        : configuration.getEra5BatchesDirectory() + "/" + batchId
         );
 
         manifest.put(
@@ -764,17 +777,36 @@ public class InSAR4SMProcessingService {
     public String resolvePythonSensor(
             SatelliteMission satelliteMission) {
 
-        Objects.requireNonNull(
-                satelliteMission,
-                "Satellite mission is required."
-        );
+        if (satelliteMission != SatelliteMission.NISAR) {
+            throw new IllegalArgumentException("Only NISAR is supported.");
+        }
+        return configuration.getSupportedSensor();
+    }
 
-        return switch (satelliteMission) {
-
-            case SENTINEL_1 -> "S1";
-
-            case NISAR -> "NISAR";
-        };
+    private void validateBatchInputs(DryAcquisitionSearchResult search, UUID batchId) {
+        Path sarRoot = Path.of(configuration.getSarDirectory(), search.aoiCode(), "NISAR");
+        Path meteoRoot = batchId == null
+                ? Path.of(configuration.getEra5Directory(), search.aoiCode())
+                : Path.of(configuration.getEra5BatchesDirectory(), batchId.toString());
+        for (TrackAssessment track : search.tracks()) {
+            Path stack = Path.of(Objects.requireNonNull(track.stackFile()).path());
+            Path meteo = Path.of(Objects.requireNonNull(track.meteoFile()).path());
+            if (!stack.equals(stack.normalize()) || !meteo.equals(meteo.normalize())
+                    || !stack.startsWith(sarRoot) || stack.equals(sarRoot)
+                    || !meteo.startsWith(meteoRoot) || meteo.equals(meteoRoot)) {
+                throw new IllegalArgumentException("Input outside expected dataset directory.");
+            }
+            Path relative = sarRoot.relativize(stack);
+            if (batchId != null) {
+                if (relative.getNameCount() < 2
+                        || !relative.getName(0).toString().endsWith("_batch_" + batchId)
+                        || !meteo.equals(meteoRoot.resolve("ERA5/merged_ERA5.nc"))) {
+                    throw new IllegalArgumentException("Input outside active batch.");
+                }
+            } else if (relative.getName(0).toString().contains("_batch_")) {
+                throw new IllegalArgumentException("Batch ID required for batch inputs.");
+            }
+        }
     }
 
     public boolean cancelExecution(

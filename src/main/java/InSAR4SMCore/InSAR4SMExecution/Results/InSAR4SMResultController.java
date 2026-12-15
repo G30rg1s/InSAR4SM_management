@@ -133,7 +133,7 @@ public class InSAR4SMResultController {
 
                         aoiCode,
 
-                        satelliteMission,
+                        SatelliteMission.NISAR,
 
                         jobId,
 
@@ -254,7 +254,7 @@ public class InSAR4SMResultController {
 
                         null,
 
-                        satelliteMission,
+                        SatelliteMission.NISAR,
 
                         null,
 
@@ -337,7 +337,7 @@ public class InSAR4SMResultController {
 
                         null,
 
-                        satelliteMission,
+                        SatelliteMission.NISAR,
 
                         jobId,
 
@@ -393,10 +393,7 @@ public class InSAR4SMResultController {
 
                         Map.entry(
                                 "satelliteMissions",
-                                List.of(
-                                        SatelliteMission.SENTINEL_1.name(),
-                                        SatelliteMission.NISAR.name()
-                                )
+                                List.of(SatelliteMission.NISAR.name())
                         ),
 
                         Map.entry(
@@ -619,3 +616,4 @@ public class InSAR4SMResultController {
                 );
     }
 }
+

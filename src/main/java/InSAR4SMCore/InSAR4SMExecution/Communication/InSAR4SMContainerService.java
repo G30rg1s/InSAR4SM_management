@@ -46,11 +46,30 @@ public class InSAR4SMContainerService {
                     InSAR4SMContainerService.class
             );
 
-    private static final int MAX_LOG_CHARACTERS = 250_000;
     private static final int MAX_LINE_BYTES = 4 * 1024 * 1024;
+    private static final int MAX_LOG_CHARACTERS = MAX_LINE_BYTES + 1;
     private static final String EVENT_PREFIX = "INSAR4SM_EVENT ";
     private static final Set<String> AUTHENTICATED_OPERATIONS =
-            Set.of("authenticate", "era5", "sar");
+            Set.of(
+                    "authenticate",
+                    "era5",
+                    "sar",
+                    "nisar-batch-acquire",
+                    "era5-batch-acquire"
+            );
+
+    private static final Set<String> OFFLINE_OPERATIONS =
+            Set.of(
+                    "nisar-batch-coverage",
+                    "nisar-batch-local",
+                    "dem-batch-coverage",
+                    "dem-batch-local",
+                    "era5-batch-coverage",
+                    "era5-batch-local",
+                    "dry-acquisitions",
+                    "process",
+                    "run"
+            );
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private static final Set<String> ALLOWED_OPERATIONS =
@@ -61,7 +80,16 @@ public class InSAR4SMContainerService {
                     "sar",
                     "dry-acquisitions",
                     "process",
-                    "run"
+                    "run",
+                    "nisar-batch-acquire",
+                    "nisar-batch-coverage",
+                    "nisar-batch-local",
+                    "dem-batch-acquire",
+                    "dem-batch-coverage",
+                    "dem-batch-local",
+                    "era5-batch-acquire",
+                    "era5-batch-coverage",
+                    "era5-batch-local"
             );
 
     private final DockerClient dockerClient;
@@ -318,6 +346,10 @@ public class InSAR4SMContainerService {
                                             )
                                     )
                             );
+
+            if (OFFLINE_OPERATIONS.contains(operation)) {
+                hostConfig.withNetworkMode("none");
+            }
 
             if (authenticated) {
                 // Provider library diagnostics may contain secrets. Do not persist them
@@ -816,6 +848,19 @@ public class InSAR4SMContainerService {
             throw new IllegalArgumentException(
                     "Unsupported Python operation."
             );
+        }
+
+        for (int index = 1; index < arguments.size(); index++) {
+            String argument = arguments.get(index);
+            if ("--sensor".equals(argument)) {
+                if (index + 1 >= arguments.size()
+                        || !configuration.getSupportedSensor().equals(arguments.get(index + 1))) {
+                    throw new IllegalArgumentException("Only NISAR is supported.");
+                }
+            } else if (argument.startsWith("--sensor=")
+                    && !argument.equals("--sensor=" + configuration.getSupportedSensor())) {
+                throw new IllegalArgumentException("Only NISAR is supported.");
+            }
         }
 
         for (String argument : arguments) {

@@ -90,6 +90,16 @@ public class InSAR4SMExecutionController {
         );
     }
 
+    @GetMapping("/{id}/running-aoi")
+    public ResponseEntity<?> runningAoi(@PathVariable UUID id) {
+        var running = service.runningAoi(id);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("jobId", id);
+        body.put("runningAoiAvailable", running.isPresent());
+        body.put("runningAoi", running.orElse(null));
+        return response(body, HttpStatus.OK);
+    }
+
     @GetMapping("/{id}/aois/{aoiId}/history")
     public ResponseEntity<?> history(
             @PathVariable UUID id,

@@ -23,6 +23,8 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.ArrayList;
+import java.nio.file.Path;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -317,12 +319,7 @@ public class SARExecutionService {
 
         validateSatelliteMission(satelliteMission);
 
-        return switch (satelliteMission) {
-
-            case SENTINEL_1 -> "S1";
-
-            case NISAR -> "NISAR";
-        };
+        return "NISAR";
     }
 
     public String resolvePolarization(
@@ -330,12 +327,7 @@ public class SARExecutionService {
 
         validateSatelliteMission(satelliteMission);
 
-        return switch (satelliteMission) {
-
-            case SENTINEL_1 -> "VV";
-
-            case NISAR -> "HH";
-        };
+        return "HH";
     }
 
     public String getAoiFilePath(String aoiCode) {
@@ -480,10 +472,10 @@ public class SARExecutionService {
     private void validateSatelliteMission(
             SatelliteMission satelliteMission) {
 
-        if (satelliteMission == null) {
+        if (satelliteMission != SatelliteMission.NISAR) {
 
             throw new IllegalArgumentException(
-                    "Satellite mission is required."
+                    "Only NISAR is supported."
             );
         }
     }
@@ -564,5 +556,133 @@ public class SARExecutionService {
                     "SAR end timestamp cannot be in the future."
             );
         }
+    }
+
+    public InSAR4SMContainerResult acquireBatch(
+            String executionId, UUID batchId, String aoiCode,
+            String batchAoiFile, Instant start, Instant end,
+            int marginMeters, int minimumTotalAcquisitions,
+            String pinnedImageId, UUID authenticationSessionId,
+            Consumer<String> logConsumer) {
+
+        List<String> arguments = batchArguments("nisar-batch-acquire",
+                batchId, aoiCode, start, end, marginMeters,
+                minimumTotalAcquisitions);
+        arguments.addAll(List.of("--batch-aoi-file",
+                validateSharedFile(batchAoiFile, ".geojson")));
+        validateAuthenticationSession(authenticationSessionId);
+        Objects.requireNonNull(logConsumer, "Log consumer is required.");
+        InSAR4SMCredentials credentials =
+                authenticationService.getCredentials(authenticationSessionId);
+        try {
+            return containerService.executeAuthenticated(executionId, arguments,
+                    pinnedImageId, logConsumer, credentials.getNasaUsername(),
+                    credentials.getNasaPassword(), credentials.getCopernicusApiToken());
+        } finally {
+            credentials.clear();
+        }
+    }
+
+    public InSAR4SMContainerResult assessBatchCoverage(
+            String executionId, UUID batchId, String aoiCode,
+            Instant start, Instant end, int marginMeters,
+            int minimumTotalAcquisitions, List<String> chipFiles,
+            String pinnedImageId, Consumer<String> logConsumer) {
+
+        List<String> arguments = batchArguments("nisar-batch-coverage",
+                batchId, aoiCode, start, end, marginMeters,
+                minimumTotalAcquisitions);
+        appendChipFiles(arguments, batchId, chipFiles);
+        return containerService.execute(executionId, arguments,
+                pinnedImageId, Objects.requireNonNull(logConsumer));
+    }
+
+    public InSAR4SMContainerResult executeFromBatch(
+            String executionId, UUID batchId, String aoiCode,
+            Instant start, Instant end, int marginMeters,
+            int minimumTotalAcquisitions, List<String> chipFiles,
+            String demFile, String pinnedImageId,
+            Consumer<String> logConsumer) {
+
+        List<String> arguments = batchArguments("nisar-batch-local",
+                batchId, aoiCode, start, end, marginMeters,
+                minimumTotalAcquisitions);
+        appendChipFiles(arguments, batchId, chipFiles);
+        arguments.addAll(List.of("--dem-file", validateSharedFile(demFile, ".tif")));
+        return containerService.execute(executionId, arguments,
+                pinnedImageId, Objects.requireNonNull(logConsumer));
+    }
+
+    public String getBatchSarDirectoryPath(UUID batchId) {
+        return configuration.getSarBatchesDirectory() + "/"
+                + Objects.requireNonNull(batchId, "Batch ID is required.");
+    }
+
+    public String getManagementBatchSarDirectoryPath(UUID batchId) {
+        return configuration.getManagementSarBatchesDirectory() + "/"
+                + Objects.requireNonNull(batchId, "Batch ID is required.");
+    }
+
+    public String getBatchChipDirectoryPath(UUID batchId) {
+        return getBatchSarDirectoryPath(batchId) + "/chips";
+    }
+
+    public String getBatchSarWorkspacePath(
+            UUID batchId, String aoiCode, Instant start, Instant end,
+            int marginMeters, int minimumTotalAcquisitions) {
+        return getSarWorkspacePath(aoiCode, SatelliteMission.NISAR,
+                start, end, marginMeters, minimumTotalAcquisitions)
+                + "_batch_" + Objects.requireNonNull(batchId);
+    }
+
+    private List<String> batchArguments(
+            String operation, UUID batchId, String aoiCode,
+            Instant start, Instant end, int marginMeters,
+            int minimumTotalAcquisitions) {
+
+        Objects.requireNonNull(batchId, "Batch ID is required.");
+        validateAoiCode(aoiCode);
+        validateDateTimeRange(start, end);
+        validateMarginMeters(marginMeters);
+        validateMinimumTotalAcquisitions(minimumTotalAcquisitions);
+        start = start.truncatedTo(ChronoUnit.SECONDS);
+        end = end.truncatedTo(ChronoUnit.SECONDS);
+        if (!start.isBefore(end)) {
+            throw new IllegalArgumentException("Invalid SAR period at second precision.");
+        }
+        return new ArrayList<>(List.of(operation, "--aoi", aoiCode,
+                "--batch-id", batchId.toString(), "--sensor", "NISAR",
+                "--start", PYTHON_DATE_FORMAT.format(start),
+                "--end", PYTHON_DATE_FORMAT.format(end),
+                "--margin-m", Integer.toString(marginMeters),
+                "--min-acquisitions", Integer.toString(minimumTotalAcquisitions)));
+    }
+
+    private void appendChipFiles(List<String> arguments, UUID batchId,
+                                 List<String> chipFiles) {
+        if (chipFiles == null || chipFiles.isEmpty()) {
+            throw new IllegalArgumentException("Explicit batch chip files are required.");
+        }
+        Path directory = Path.of(getBatchChipDirectoryPath(batchId)).normalize();
+        java.util.Set<String> unique = new java.util.LinkedHashSet<>();
+        for (String chip : chipFiles) {
+            String validated = validateSharedFile(chip, ".npz");
+            if (!Path.of(validated).startsWith(directory) || !unique.add(validated)) {
+                throw new IllegalArgumentException("Invalid or duplicate batch chip file.");
+            }
+        }
+        arguments.add("--chip-files");
+        arguments.addAll(unique);
+    }
+
+    private String validateSharedFile(String file, String suffix) {
+        Path path = Path.of(Objects.requireNonNull(file, "File path is required."));
+        Path root = Path.of(configuration.getContainerDataDirectory()).normalize();
+        if (!path.isAbsolute() || !path.equals(path.normalize())
+                || !path.startsWith(root) || path.equals(root)
+                || !path.toString().equals(file) || !file.endsWith(suffix)) {
+            throw new IllegalArgumentException("Invalid shared file path.");
+        }
+        return file;
     }
 }

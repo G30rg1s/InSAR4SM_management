@@ -585,7 +585,6 @@ public class DryAcquisitionSearchService {
         );
     }
 
-    /** Evaluate explicitly selected, validated files for one search window. */
     public SearchAssessment evaluatePreparedTracks(
             String executionId, String aoiCode, SatelliteMission mission,
             SearchWindow window, int minimumDryAcquisitions,
@@ -593,19 +592,34 @@ public class DryAcquisitionSearchService {
             String pinnedImageId, BooleanSupplier cancellationRequested,
             Consumer<String> logConsumer) throws IOException, InterruptedException {
 
+        return evaluatePreparedTracks(executionId, aoiCode, mission, window,
+                minimumDryAcquisitions, sandFile, clayFile, tracks, null,
+                pinnedImageId, cancellationRequested, logConsumer);
+    }
+
+    public SearchAssessment evaluatePreparedTracks(
+            String executionId, String aoiCode, SatelliteMission mission,
+            SearchWindow window, int minimumDryAcquisitions,
+            String sandFile, String clayFile, List<TrackInput> tracks,
+            UUID batchId, String pinnedImageId, BooleanSupplier cancellationRequested,
+            Consumer<String> logConsumer) throws IOException, InterruptedException {
+
         validateMinimumDryAcquisitions(minimumDryAcquisitions);
         if (executionId == null || !executionId.matches("[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}")
                 || aoiCode == null || !aoiCode.matches("AOI-\\d+-\\d+")) {
             throw new IllegalArgumentException("Invalid execution or AOI ID.");
         }
-        Objects.requireNonNull(mission);
+        if (mission != SatelliteMission.NISAR) {
+            throw new IllegalArgumentException("Only NISAR is supported.");
+        }
         Objects.requireNonNull(window);
         Objects.requireNonNull(logConsumer);
         Objects.requireNonNull(cancellationRequested);
         tracks = List.copyOf(tracks);
         checkCancellation(cancellationRequested);
-        String sensor = mission == SatelliteMission.SENTINEL_1 ? "S1" : "NISAR";
-        String relativeDirectory = "executions/" + executionId + "/dry-acquisitions/"
+        String sensor = configuration.getSupportedSensor();
+        String relativeDirectory = (batchId == null ? "executions/" + executionId
+                : "executions/batches/" + batchId + "/" + executionId) + "/dry-acquisitions/"
                 + aoiCode + "/" + sensor + "/" + UUID.randomUUID();
         String root = configuration.getContainerDataDirectory();
         String assessmentDirectory = root + "/" + relativeDirectory;
@@ -613,6 +627,26 @@ public class DryAcquisitionSearchService {
         Files.createDirectories(localDirectory);
         if (!localDirectory.toRealPath().startsWith(sharedDataDirectory.toRealPath())) {
             throw new IOException("Assessment directory outside shared volume.");
+        }
+        String sarDirectory = configuration.getSarDirectory() + "/" + aoiCode + "/" + sensor;
+        String era5Directory = batchId == null
+                ? configuration.getEra5Directory() + "/" + aoiCode
+                : configuration.getEra5BatchesDirectory() + "/" + batchId;
+        for (TrackInput track : tracks) {
+            Path stack = Path.of(track.stackFile().path()).normalize();
+            Path meteo = Path.of(track.meteoFile().path()).normalize();
+            if (!stack.startsWith(Path.of(sarDirectory))
+                    || !meteo.startsWith(Path.of(era5Directory))) {
+                throw new IllegalArgumentException("Track input outside expected dataset directory.");
+            }
+            if (batchId != null) {
+                Path relative = Path.of(sarDirectory).relativize(stack);
+                if (relative.getNameCount() < 2
+                        || !relative.getName(0).toString().endsWith("_batch_" + batchId)
+                        || !meteo.equals(Path.of(era5Directory, "ERA5", "merged_ERA5.nc"))) {
+                    throw new IllegalArgumentException("Track input outside active batch.");
+                }
+            }
         }
         Map<String, TrackInput> expected = new java.util.HashMap<>();
         List<Map<String, Object>> descriptors = new ArrayList<>();
@@ -632,8 +666,8 @@ public class DryAcquisitionSearchService {
                 Map.entry("aoiFile", configuration.getAoiDirectory() + "/" + aoiCode + "/aoi.geojson"),
                 Map.entry("sandFile", sandFile),
                 Map.entry("clayFile", clayFile),
-                Map.entry("sarDirectory", configuration.getSarDirectory() + "/" + aoiCode + "/" + sensor),
-                Map.entry("era5Directory", configuration.getEra5Directory() + "/" + aoiCode),
+                Map.entry("sarDirectory", sarDirectory),
+                Map.entry("era5Directory", era5Directory),
                 Map.entry("assessmentDirectory", assessmentDirectory),
                 Map.entry("nCPUs", 1),
                 Map.entry("tracks", descriptors));
@@ -684,7 +718,6 @@ public class DryAcquisitionSearchService {
             throw new IOException("Missing track assessments.");
         }
         validateTrackDates(assessments, window);
-        // A successful Python assessment is not proof of archive exhaustion.
         return new SearchAssessment(assessments, false);
     }
 
@@ -855,10 +888,10 @@ public class DryAcquisitionSearchService {
             );
         }
 
-        if (satelliteMission == null) {
+        if (satelliteMission != SatelliteMission.NISAR) {
 
             throw new IllegalArgumentException(
-                    "Satellite mission is required."
+                    "Only NISAR is supported."
             );
         }
 

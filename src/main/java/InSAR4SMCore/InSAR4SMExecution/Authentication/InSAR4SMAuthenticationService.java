@@ -8,7 +8,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.springframework.stereotype.Service;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -24,6 +23,8 @@ public class InSAR4SMAuthenticationService {
     private static final int MAX_REAUTHENTICATION_ATTEMPTS = 3;
 
     private static final long RETRY_DELAY_MS = 5000L;
+
+    private static final String SENSOR = "NISAR";
 
     private static final String EVENT_PREFIX = "INSAR4SM_EVENT ";
 
@@ -46,6 +47,9 @@ public class InSAR4SMAuthenticationService {
         private boolean closed;
 
         private long revision;
+
+        private String verifiedSensor;
+        private String verifiedImageId;
 
         private AuthenticationSession(InSAR4SMCredentials credentials) {
             this.credentials = credentials;
@@ -84,6 +88,11 @@ public class InSAR4SMAuthenticationService {
 
             ensureOpen(session);
 
+            if (session.authenticationInProgress) {
+                throw new IllegalStateException("Authentication is in progress.");
+            }
+            session.verifiedSensor = null;
+            session.verifiedImageId = null;
             session.credentials.clear();
 
             session.credentials = copyCredentials(credentials);
@@ -133,9 +142,36 @@ public class InSAR4SMAuthenticationService {
 
     public boolean isFullyAuthenticated(UUID sessionId) {
 
-        return requireSession(sessionId)
-                .status
-                .isFullyAuthenticated();
+        AuthenticationSession session = requireSession(sessionId);
+        synchronized (session) {
+            ensureOpen(session);
+            return !session.authenticationInProgress
+                    && session.status.isFullyAuthenticated();
+        }
+    }
+
+    public boolean isVerifiedFor(UUID sessionId, String sensor, String imageId) {
+        AuthenticationSession session = requireSession(sessionId);
+        synchronized (session) {
+            ensureOpen(session);
+            return !session.authenticationInProgress
+                    && session.credentials.isComplete()
+                    && session.status.isFullyAuthenticated()
+                    && SENSOR.equals(sensor) && SENSOR.equals(session.verifiedSensor)
+                    && imageId != null && imageId.equals(session.verifiedImageId);
+        }
+    }
+
+    public void verifyBeforeExecution(UUID sessionId, String sensor, String imageId) {
+        if (!SENSOR.equals(sensor) || imageId == null || imageId.isBlank()) {
+            throw new IllegalArgumentException("Sensor and pinned image are required.");
+        }
+        authenticateSession(sessionId, sensor, imageId, line -> {});
+        if (!isVerifiedFor(sessionId, sensor, imageId)) {
+            InSAR4SMAuthenticationStatus status = getAuthenticationStatus(sessionId);
+            throw new IllegalStateException(status.getNasaMessage()
+                    + " " + status.getCopernicusMessage());
+        }
     }
 
     public InSAR4SMContainerResult authenticateSession(
@@ -144,9 +180,7 @@ public class InSAR4SMAuthenticationService {
             String pinnedImageId,
             Consumer<String> eventConsumer) {
 
-        if (sensor != null
-                && !sensor.equals("S1")
-                && !sensor.equals("NISAR")) {
+        if (sensor != null && !SENSOR.equals(sensor)) {
 
             throw new IllegalArgumentException(
                     "Unsupported satellite sensor."
@@ -176,21 +210,14 @@ public class InSAR4SMAuthenticationService {
 
             revision = session.revision;
 
+            session.verifiedSensor = null;
+            session.verifiedImageId = null;
             session.authenticationInProgress = true;
 
             startAuthentication(sessionId);
         }
 
-        List<String> arguments = new ArrayList<>();
-
-        arguments.add("authenticate");
-
-        if (sensor != null) {
-
-            arguments.add("--sensor");
-
-            arguments.add(sensor);
-        }
+        List<String> arguments = List.of("authenticate", "--sensor", SENSOR);
 
         String executionId =
                 "auth-" + UUID.randomUUID();
@@ -216,6 +243,14 @@ public class InSAR4SMAuthenticationService {
                         && session.revision == revision) {
 
                     applyAuthenticationResult(session, result);
+                    if (session.status.isFullyAuthenticated()
+                            && result.getImageId() != null
+                            && (pinnedImageId == null || pinnedImageId.equals(result.getImageId()))) {
+                        session.verifiedSensor = SENSOR;
+                        session.verifiedImageId = result.getImageId();
+                    } else if (session.status.isFullyAuthenticated()) {
+                        setBothFailed(session, "Authentication image could not be verified.");
+                    }
                 }
             }
 
@@ -269,73 +304,58 @@ public class InSAR4SMAuthenticationService {
                 "authenticate"
         );
 
-        if (result.isSuccessful()) {
-
-            boolean nasaAuthenticated =
-                    terminalEvent != null
-                            && terminalEvent
-                            .path("nasaAuthenticated")
-                            .asBoolean(false);
-
-            boolean copernicusAuthenticated =
-                    terminalEvent != null
-                            && terminalEvent
-                            .path("copernicusAuthenticated")
-                            .asBoolean(false);
-
-            session.status.updateNasaStatus(
-                    nasaAuthenticated
-                            ? Status.AUTHENTICATED
-                            : Status.FAILED,
-                    nasaAuthenticated
-                            ? "NASA Earthdata authentication successful."
-                            : "NASA authentication was not confirmed."
-            );
-
-            session.status.updateCopernicusStatus(
-                    copernicusAuthenticated
-                            ? Status.AUTHENTICATED
-                            : Status.FAILED,
-                    copernicusAuthenticated
-                            ? "Copernicus CDS authentication successful."
-                            : "Copernicus authentication was not confirmed."
-            );
-
-            return;
-        }
-
         if (result.isCancelled()) {
-
             session.status.reset();
-
             return;
         }
-
+        if (terminalEvent != null
+                && terminalEvent.path("nasaAuthenticated").isBoolean()
+                && terminalEvent.path("copernicusAuthenticated").isBoolean()) {
+            boolean nasa = terminalEvent.path("nasaAuthenticated").booleanValue();
+            boolean cds = terminalEvent.path("copernicusAuthenticated").booleanValue();
+            if (nasa && cds && (!result.isSuccessful()
+                    || !"COMPLETED".equals(terminalEvent.path("status").asText()))) {
+                session.status.reset();
+                return;
+            }
+            applyProviderResult(session, terminalEvent, true, nasa);
+            applyProviderResult(session, terminalEvent, false, cds);
+            return;
+        }
+        session.status.reset();
         if (result.isCredentialsRequired()) {
-
-            String provider = terminalEvent == null
-                    ? "UNKNOWN"
-                    : terminalEvent.path("provider").asText("UNKNOWN");
-
-            applyCredentialsRequired(session, provider);
-
-            return;
+            applyCredentialsRequired(session, terminalEvent == null ? "UNKNOWN"
+                    : terminalEvent.path("provider").asText("UNKNOWN"));
         }
+        org.slf4j.LoggerFactory.getLogger(InSAR4SMAuthenticationService.class)
+                .warn("Authentication ended without independent provider results: {}", result.getOutcome());
+    }
 
-        if (result.isAuthenticationFailed()) {
-
-            setBothFailed(
-                    session,
-                    "Provider authentication failed."
-            );
-
-            return;
-        }
-
-        setBothFailed(
-                session,
-                "Authentication container execution failed."
-        );
+    private void applyProviderResult(AuthenticationSession session, JsonNode event,
+                                     boolean nasa, boolean authenticated) {
+        String key = nasa ? "nasa" : "copernicus";
+        String name = nasa ? "NASA Earthdata" : "Copernicus CDS";
+        String reason = event.path(key + "Reason").asText("UNCONFIRMED");
+        String detail = switch (reason) {
+            case "VERIFIED" -> authenticated ? "verified" : "not confirmed";
+            case "REJECTED" -> "credentials rejected";
+            case "FORBIDDEN" -> "access forbidden";
+            case "RATE_LIMITED" -> "rate limited";
+            case "PROVIDER_UNAVAILABLE" -> "provider unavailable";
+            case "CLIENT_ERROR" -> "client library error";
+            case "TLS_ERROR" -> "TLS error";
+            case "TIMEOUT" -> "connection timeout";
+            case "CONNECTION_ERROR" -> "connection error";
+            default -> "verification not confirmed";
+        };
+        int http = event.path(key + "HttpStatus").asInt(-1);
+        String message = name + ": " + detail + (http >= 100 && http <= 599 ? " (HTTP " + http + ")" : "") + ".";
+        Status status = authenticated ? Status.AUTHENTICATED
+                : "REJECTED".equals(reason) ? Status.CREDENTIALS_REQUIRED : Status.FAILED;
+        if (nasa) session.status.updateNasaStatus(status, message);
+        else session.status.updateCopernicusStatus(status, message);
+        org.slf4j.LoggerFactory.getLogger(InSAR4SMAuthenticationService.class)
+                .info("Authentication: {}", message);
     }
 
     private JsonNode findTerminalEvent(
@@ -379,6 +399,7 @@ public class InSAR4SMAuthenticationService {
                 if ("COMPLETED".equals(status)
                         || "FAILED".equals(status)
                         || "CREDENTIALS_REQUIRED".equals(status)
+                        || "AUTHENTICATION_FAILED".equals(status)
                         || "CANCELLED".equals(status)) {
 
                     terminalEvent = event;
@@ -386,7 +407,6 @@ public class InSAR4SMAuthenticationService {
 
             } catch (Exception ignored) {
 
-                // Do not expose malformed event contents.
             }
         }
 
@@ -401,14 +421,14 @@ public class InSAR4SMAuthenticationService {
 
         switch (provider) {
 
-            case "NASA", "ASF" ->
+            case "NASA" ->
 
                     session.status.updateNasaStatus(
                             Status.CREDENTIALS_REQUIRED,
                             "Please provide valid NASA Earthdata credentials."
                     );
 
-            case "COPERNICUS" ->
+            case "COPERNICUS", "CDS" ->
 
                     session.status.updateCopernicusStatus(
                             Status.CREDENTIALS_REQUIRED,
@@ -452,6 +472,9 @@ public class InSAR4SMAuthenticationService {
         synchronized (session) {
 
             ensureOpen(session);
+
+            session.verifiedSensor = null;
+            session.verifiedImageId = null;
 
             session.status.updateNasaStatus(
                     Status.AUTHENTICATING,
@@ -528,6 +551,8 @@ public class InSAR4SMAuthenticationService {
                 return false;
             }
 
+            session.verifiedSensor = null;
+            session.verifiedImageId = null;
             session.status.incrementNasaRetryAttempts();
 
             session.status.updateNasaStatus(
@@ -562,6 +587,8 @@ public class InSAR4SMAuthenticationService {
                 return false;
             }
 
+            session.verifiedSensor = null;
+            session.verifiedImageId = null;
             session.status.incrementCopernicusRetryAttempts();
 
             session.status.updateCopernicusStatus(
@@ -624,6 +651,10 @@ public class InSAR4SMAuthenticationService {
         synchronized (session) {
 
             ensureOpen(session);
+            if (status != Status.AUTHENTICATED) {
+                session.verifiedSensor = null;
+                session.verifiedImageId = null;
+            }
 
             if (nasa) {
 
@@ -673,6 +704,8 @@ public class InSAR4SMAuthenticationService {
             synchronized (session) {
 
                 session.closed = true;
+                session.verifiedSensor = null;
+                session.verifiedImageId = null;
 
                 session.revision++;
 
