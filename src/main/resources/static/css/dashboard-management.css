@@ -1,0 +1,40 @@
+/* Individual storage and job management */
+#management .card { min-width: 0; }
+#management .kv {
+    padding: 9px 0;
+    border-bottom: 1px solid var(--line);
+    flex-wrap: wrap;
+}
+#management .kv strong {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+#management .management-metrics { margin: 15px 0 0; }
+#management .management-metrics .metric { box-shadow: none; }
+#management .management-warning {
+    margin-top: 15px;
+    color: #805416;
+    background: #fff4dc;
+    border: 1px solid #e8cc92;
+    border-radius: 7px;
+    padding: 10px 12px;
+}
+#management #mgmt-storage-warning:empty,
+#management #mgmt-message:empty { display: none; }
+#management #mgmt-message,
+#management #mgmt-preview-note { overflow-wrap: anywhere; }
+#management #mgmt-files td:first-child {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    min-width: 210px;
+}
+#management .management-actions { margin-top: 16px; }
+#management .management-delete:not(:disabled) {
+    color: #a33b3b;
+    border-color: #c97b7b;
+    background: white;
+}
+#management .management-delete:not(:disabled):hover { background: #fbe8e8; }
+@media (max-width: 720px) {
+    #management .management-actions > button { flex: 1 1 100%; }
+}

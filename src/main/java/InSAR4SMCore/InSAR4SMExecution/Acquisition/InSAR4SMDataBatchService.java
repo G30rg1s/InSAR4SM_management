@@ -36,8 +36,16 @@ public class InSAR4SMDataBatchService {
     public record BatchInputs(
             UUID batchId, Instant start, Instant end,
             int marginMeters, int minimumTotalAcquisitions,
-            List<String> chipFiles) {
+            List<String> chipFiles, Instant era5End) {
+        public BatchInputs(UUID batchId, Instant start, Instant end, int marginMeters,
+                           int minimumTotalAcquisitions, List<String> chipFiles) {
+            this(batchId, start, end, marginMeters, minimumTotalAcquisitions, chipFiles, end);
+        }
         public BatchInputs {
+            Objects.requireNonNull(era5End);
+            if (!start.isBefore(era5End) || era5End.isAfter(end)) {
+                throw new IllegalArgumentException("Invalid ERA5 period.");
+            }
             Objects.requireNonNull(batchId);
             Objects.requireNonNull(start);
             Objects.requireNonNull(end);
@@ -89,19 +97,25 @@ public class InSAR4SMDataBatchService {
             batch.setDemAvailable(false);
             batch.setEra5Available(false);
             batch.setSarAvailable(false);
+            try {
             PythonEvent sar = requireCompleted(sarService.acquireBatch(executionId, id, aoi,
                     batchAoiFile, start, end, marginMeters, minimumTotalAcquisitions,
                     pinnedImageId, authenticationSessionId, logConsumer), "nisar-batch-acquire", id, aoi);
             List<String> chips = readChipFiles(sar, id);
+            Instant era5End = resolveEra5End(sar, chips, start, end);
             batch.setSarAvailable(true);
             requireCompleted(demService.acquireBatch(executionId, id, aoi, batchAoiFile,
                     marginMeters, pinnedImageId, logConsumer), "dem-batch-acquire", id, aoi);
             batch.setDemAvailable(true);
             requireCompleted(era5Service.acquireBatch(executionId, id, aoi, batchAoiFile,
-                    start, end, pinnedImageId, authenticationSessionId, logConsumer), "era5-batch-acquire", id, aoi);
+                    start, era5End, pinnedImageId, authenticationSessionId, logConsumer), "era5-batch-acquire", id, aoi);
             batch.setEra5Available(true);
             batch.markReady();
-            return new BatchInputs(id, start, end, marginMeters, minimumTotalAcquisitions, chips);
+            return new BatchInputs(id, start, end, marginMeters, minimumTotalAcquisitions, chips, era5End);
+            } catch (RuntimeException exception) {
+                batch.markFailed();
+                throw exception;
+            }
         }
     }
 
@@ -115,7 +129,7 @@ public class InSAR4SMDataBatchService {
             PythonEvent dem = requireCompleted(demService.assessBatchCoverage(executionId, id, aoiCode,
                     inputs.marginMeters(), pinnedImageId, logConsumer), "dem-batch-coverage", id, aoiCode);
             PythonEvent era5 = requireCompleted(era5Service.assessBatchCoverage(executionId, id, aoiCode,
-                    inputs.start(), inputs.end(), pinnedImageId, logConsumer), "era5-batch-coverage", id, aoiCode);
+                    inputs.start(), inputs.era5End(), pinnedImageId, logConsumer), "era5-batch-coverage", id, aoiCode);
             PythonEvent sar = requireCompleted(sarService.assessBatchCoverage(executionId, id, aoiCode,
                     inputs.start(), inputs.end(), inputs.marginMeters(), inputs.minimumTotalAcquisitions(),
                     inputs.chipFiles(), pinnedImageId, logConsumer), "nisar-batch-coverage", id, aoiCode);
@@ -145,7 +159,7 @@ public class InSAR4SMDataBatchService {
                 throw new IllegalStateException("Unexpected batch DEM path.");
             }
             PythonEvent era5 = requireCompleted(era5Service.executeFromBatch(executionId, id, aoiCode,
-                    inputs.start(), inputs.end(), pinnedImageId, logConsumer), "era5-batch-local", id, aoiCode);
+                    inputs.start(), inputs.era5End(), pinnedImageId, logConsumer), "era5-batch-local", id, aoiCode);
             PythonEvent sar = requireCompleted(sarService.executeFromBatch(executionId, id, aoiCode,
                     inputs.start(), inputs.end(), inputs.marginMeters(), inputs.minimumTotalAcquisitions(),
                     inputs.chipFiles(), demFile, pinnedImageId, logConsumer), "nisar-batch-local", id, aoiCode);
@@ -176,6 +190,38 @@ public class InSAR4SMDataBatchService {
     private boolean coverage(PythonEvent event) {
         return event.coverageAssessment().orElseThrow(() ->
                 new IllegalStateException("Missing explicit batch coverage assessment."));
+    }
+
+    // Keep the entire last UTC acquisition day for the representative orbit hour.
+    // Python retains its existing precipitation lookback at the start of the period.
+    private Instant resolveEra5End(PythonEvent event, List<String> files,
+                                   Instant start, Instant end) {
+        JsonNode chips = event.payload().path("chips");
+        if (!chips.isArray() || chips.size() != files.size()) {
+            throw new IllegalStateException("Missing NISAR acquisition metadata.");
+        }
+        java.util.Set<String> remaining = new java.util.HashSet<>(files);
+        Instant latest = start;
+        for (JsonNode chip : chips) {
+            if (!remaining.remove(chip.path("path").asText())
+                    || !"HH".equals(chip.path("polarization").asText())) {
+                throw new IllegalStateException("Unexpected NISAR chip metadata.");
+            }
+            String raw = chip.path("acquisitionDate").asText().replace(' ', 'T');
+            Instant date;
+            try {
+                date = java.time.OffsetDateTime.parse(raw).toInstant();
+            } catch (java.time.format.DateTimeParseException ex) {
+                date = java.time.LocalDateTime.parse(raw).toInstant(java.time.ZoneOffset.UTC);
+            }
+            if (date.isBefore(start) || date.isAfter(end)) {
+                throw new IllegalStateException("NISAR acquisition outside requested period.");
+            }
+            if (date.isAfter(latest)) latest = date;
+        }
+        Instant dayEnd = latest.atZone(java.time.ZoneOffset.UTC).toLocalDate()
+                .plusDays(1).atStartOfDay().toInstant(java.time.ZoneOffset.UTC).minusSeconds(1);
+        return dayEnd.isBefore(end) ? dayEnd : end;
     }
 
     private List<String> readChipFiles(PythonEvent event, UUID id) {

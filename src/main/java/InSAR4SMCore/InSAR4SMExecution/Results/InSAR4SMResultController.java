@@ -375,6 +375,10 @@ public class InSAR4SMResultController {
 
         Map<String, Object> configuration =
                 Map.ofEntries(
+                        Map.entry("dailyAggregatesEnabled", true),
+                        Map.entry("dailyAggregateFields", List.of("aoiId", "aoiCode",
+                                "acquisitionDate", "mean", "runCount", "measurementUnit")),
+                        Map.entry("dailyResultsRequireFiles", false),
 
                         Map.entry(
                                 "mapEnabled",
@@ -460,6 +464,33 @@ public class InSAR4SMResultController {
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
                 .body(configuration);
+    }
+
+    /** Daily scientific results, independent of temporary files and job history. */
+    @GetMapping("/daily/aoi/{aoiId}")
+    public ResponseEntity<List<InSAR4SMResult.DailyAggregate>> getDailyAoiResults(
+            @PathVariable long aoiId,
+            @RequestParam(required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate acquisitionFrom,
+            @RequestParam(required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate acquisitionTo,
+            @RequestParam(defaultValue = "50") int limit,
+            @RequestParam(defaultValue = "0") int offset) {
+        validateAoiId(aoiId);
+        validatePagination(limit, offset);
+        validateDateRange(acquisitionFrom, acquisitionTo);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(resultService.findDailyAggregates(
+                        aoiId, acquisitionFrom, acquisitionTo, limit, offset));
+    }
+
+    public record DailySummary(long availableResults, long processedAois) {}
+
+    @GetMapping("/daily/summary")
+    public ResponseEntity<DailySummary> getDailySummary() {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(new DailySummary(resultService.countDailyAggregates(),
+                        resultService.countDailyAggregateAois()));
     }
 
     private static Instant resolveStartDate(

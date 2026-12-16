@@ -95,6 +95,35 @@ public class DashboardController {
     }
 
     // --------------------------------------------------
+    // Find an individual AOI by its stable code
+    // --------------------------------------------------
+
+    @GetMapping("/api/dashboard/aois/by-code")
+    @ResponseBody
+    public ResponseEntity<?> aoiByCode(
+            @RequestParam("code") String code
+    ) {
+
+        if (!aoiService.isInitialized() || aoiService.isInitializing()) {
+
+            throw new IllegalStateException(
+                    "Initialize the European AOI grid first."
+            );
+        }
+
+        Optional<DashboardGeography.AoiLocation> location =
+                geography.locateAoi(code);
+
+        if (location.isEmpty()) {
+
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(Map.of("message", "AOI not found: " + code.trim()));
+        }
+
+        return ResponseEntity.ok(location.get());
+    }
+
+    // --------------------------------------------------
     // Geographic boundaries
     // --------------------------------------------------
 
@@ -326,7 +355,7 @@ public class DashboardController {
     @ResponseBody
     public Map<String, Object> availability() {
 
-        return jobs.getAvailability();
+        return jobs.getDashboardAvailability();
     }
 
     // --------------------------------------------------
@@ -489,7 +518,7 @@ public class DashboardController {
 
         result.put(
                 "availability",
-                jobs.getAvailability()
+                jobs.getDashboardAvailability()
         );
 
         result.put(

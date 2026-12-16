@@ -967,3 +967,702 @@ bindDiagnosticLogs();
 setMode('aoi');
 redrawSelection();
 poll();
+
+// ============================================================================
+// Individual scientific execution, daily results and management.
+// The matching templates supply the controls; do not bind the old inline
+// dashboard-scientific-scripts fragment alongside this implementation.
+// ============================================================================
+document.addEventListener('DOMContentLoaded', () => {
+    'use strict';
+
+    // Until the matching Individual templates are installed, the previous
+    // template owns the legacy scientific handlers. Never bind both sets.
+    if (!$('exec-aoi-add') || !$('mgmt-jobs')) return;
+
+    const jobApi = '/api/execution/jobs';
+    const authApi = '/api/execution/authentication/sessions';
+    const resultApi = '/api/results';
+    const managementApi = '/api/management/jobs';
+    const terminal = new Set(['COMPLETED', 'PARTIALLY_COMPLETED', 'FAILED', 'CANCELLED', 'INSUFFICIENT_DATA']);
+    const resumable = new Set(['PAUSED', 'INTERRUPTED', 'CREDENTIALS_REQUIRED']);
+    const retryable = new Set(['FAILED', 'PARTIALLY_COMPLETED']);
+
+    function put(id, value) {
+        const node = $(id);
+        if (node) node.textContent = value == null ? '—' : String(value);
+    }
+    function disable(id, disabled) { if ($(id)) $(id).disabled = Boolean(disabled); }
+    function bind(id, event, handler) { $(id)?.addEventListener(event, handler); }
+    function visible(id) { return Boolean($(id) && !$(id).hidden); }
+    function fmt(value) {
+        return value == null ? '—' : typeof value === 'number'
+            ? value.toLocaleString('en-GB', {maximumFractionDigits: 8}) : String(value);
+    }
+    function dateTime(value) {
+        return value ? new Date(value).toLocaleString('en-GB', {timeZone: 'Europe/Athens'}) : '—';
+    }
+    function dailyDate(value) {
+        // A daily aggregate is keyed by a UTC acquisition calendar date,
+        // not an instant in the browser's local time zone.
+        if (typeof value !== 'string') return fmt(value);
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+        return match ? match[3] + '/' + match[2] + '/' + match[1] : value;
+    }
+    function size(value) {
+        return value == null || !Number.isFinite(Number(value)) || Number(value) < 0
+            ? '—' : bytes(Number(value));
+    }
+    async function request(url, method = 'GET', body) {
+        const options = {method, cache: 'no-store', credentials: 'same-origin'};
+        if (body !== undefined) {
+            options.headers = {'Content-Type': 'application/json'};
+            options.body = JSON.stringify(body);
+        }
+        const response = await fetch(url, options);
+        let data = null;
+        const raw = await response.text();
+        if (raw) {
+            try { data = JSON.parse(raw); }
+            catch (_) {
+                const error = new Error('HTTP ' + response.status + ' — invalid API response.');
+                error.status = response.status;
+                throw error;
+            }
+        }
+        if (!response.ok) {
+            const error = new Error(data?.message || 'HTTP ' + response.status);
+            error.status = response.status;
+            throw error;
+        }
+        return data;
+    }
+    function row(host, values, action) {
+        const tr = document.createElement('tr');
+        for (const value of values) textCell(tr, fmt(value));
+        if (action) {
+            const td = document.createElement('td');
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'secondary';
+            button.textContent = action.label;
+            button.onclick = action.run;
+            td.append(button);
+            tr.append(td);
+        }
+        $(host)?.append(tr);
+    }
+    function meter(id, value) {
+        const node = $(id);
+        if (!node) return;
+        if (value == null || !Number.isFinite(Number(value))) node.removeAttribute('value');
+        else node.value = Math.max(0, Math.min(100, Number(value)));
+    }
+    function clear(id) { $(id)?.replaceChildren(); }
+
+    // Shared map, exact AOI-code lookup, and selection within Individual.
+    const mapCard = $('explorer')?.querySelector('.map-card');
+    const mapAnchor = document.createComment('Shared map home');
+    if (mapCard) mapCard.before(mapAnchor);
+
+    function restoreMap() {
+        const host = $('exec-map-host');
+        if (mapCard && host?.contains(mapCard)) {
+            mapAnchor.after(mapCard);
+            host.hidden = true;
+            $('exec-map-open')?.setAttribute('aria-expanded', 'false');
+            put('exec-map-open', 'Select areas on map');
+            refreshMapPresentation();
+        }
+    }
+    function showExecutionMap() {
+        const host = $('exec-map-host');
+        if (!host || !mapCard || !visible('execution')) return false;
+        host.hidden = false;
+        if (!host.contains(mapCard)) host.append(mapCard);
+        state.panel = 'execution';
+        $('exec-map-open')?.setAttribute('aria-expanded', 'true');
+        put('exec-map-open', 'Close map');
+        openMap();
+        refreshMapPresentation();
+        return true;
+    }
+    const originalShowPanel = showPanel;
+    showPanel = function (name) {
+        restoreMap();
+        originalShowPanel(name);
+        if (name === 'execution') refreshExecution();
+        if (name === 'results') loadDailyResults();
+        if (name === 'management') refreshManagement();
+    };
+    document.querySelectorAll('.nav').forEach(button => {
+        button.onclick = () => showPanel(button.dataset.panel);
+    });
+
+    let lookupBusy = false;
+    async function addAoiByCode() {
+        const input = $('exec-aoi-code');
+        if (!input || lookupBusy || !geoReady()) return;
+        const code = input.value.trim().toUpperCase();
+        if (!code) { put('exec-aoi-message', 'Enter an AOI code.'); return; }
+        lookupBusy = true;
+        const selectionVersion = state.countrySeq;
+        refreshExecutionControls();
+        put('exec-aoi-message', 'Finding ' + code + '…');
+        try {
+            const location = await api('/aois/by-code?' + new URLSearchParams({code}));
+            if (!visible('execution') || selectionVersion !== state.countrySeq) return;
+            const id = Number(location.id);
+            if (!Number.isSafeInteger(id) || id <= 0) throw new Error('Invalid AOI identifier returned.');
+            if (state.country || state.countryPending) clearCountryRequest();
+            state.selected.add(id);
+            state.labels.set(id, location.code);
+            redrawSelection();
+            input.value = '';
+            put('exec-aoi-message', location.code + ' selected.');
+            if (showExecutionMap() && map) {
+                const b = location.bounds;
+                if (b && [b.south, b.west, b.north, b.east].every(Number.isFinite)) {
+                    map.fitBounds([[b.south, b.west], [b.north, b.east]], {padding: [45, 45], maxZoom: 13});
+                } else {
+                    map.setView([location.lat, location.lon], 12);
+                }
+                scheduleCells();
+            }
+        } catch (error) {
+            if (visible('execution')) put('exec-aoi-message', error.message);
+        } finally {
+            lookupBusy = false;
+            refreshExecutionControls();
+        }
+    }
+    bind('exec-aoi-add', 'click', addAoiByCode);
+    bind('exec-aoi-code', 'keydown', event => {
+        if (event.key === 'Enter') { event.preventDefault(); addAoiByCode(); }
+    });
+    bind('exec-clear-selection', 'click', () => {
+        clearCountryRequest();
+        redrawSelection();
+        put('exec-aoi-message', 'Selection cleared.');
+        refreshExecutionControls();
+    });
+    bind('exec-map-open', 'click', () => {
+        if (!geoReady()) return;
+        if (executionMapActive()) restoreMap();
+        else showExecutionMap();
+        refreshExecutionControls();
+    });
+
+    // Scientific execution.
+    // The backend owns authentication preflight and the lifecycle lock.
+    // Never launch the separate authenticate endpoint before start/resume/retry.
+    let readiness = null, chosenJob = '', job = null, detailAoi = null;
+    let manualDetail = false, cursor = 0, cursors = [], nextCursor = null;
+    let executionBusy = false, executionPolling = false, executionAgain = false, epoch = 0;
+    const sessions = new Map(); // In-memory session IDs only; no credentials.
+    const missingSessions = new Set();
+    function geoReady() {
+        return ['giscoAvailable', 'osmAvailable', 'gridAvailable', 'administrativeAvailable']
+            .every(key => readiness?.[key] === true);
+    }
+    function restartReady() {
+        return geoReady() &&
+            ['scientificPipelineReady', 'dockerAvailable', 'imageAvailable', 'sharedVolumeAvailable', 'scientificContainersIdle']
+                .every(key => readiness?.[key] === true) &&
+            ['executionRunning', 'authenticationPreflightRunning', 'giscoRunning', 'osmRunning',
+                'gridRunning', 'administrativeRunning', 'aoiRunning', 'soilgridsRunning']
+                .every(key => readiness?.[key] === false) && state.submitting.size === 0;
+    }
+    function startReady() {
+        return restartReady() && readiness?.executionRetained === false;
+    }
+    function refreshExecutionControls() {
+        if (!$('exec-form')) return;
+        const count = state.selected.size;
+        const status = job?.status;
+        const resumeNeedsCredentials = status === 'CREDENTIALS_REQUIRED' || missingSessions.has(chosenJob);
+        const canResume = !executionBusy && restartReady() && resumable.has(status);
+        put('exec-selection', number(count) + ' selected AOIs');
+        disable('exec-map-open', !geoReady() || executionBusy);
+        disable('exec-aoi-code', !geoReady() || lookupBusy || executionBusy);
+        disable('exec-aoi-add', !geoReady() || lookupBusy || executionBusy);
+        disable('exec-clear-selection', executionBusy || !count);
+        disable('exec-start', executionBusy || lookupBusy || !startReady() || !count || state.countryPending);
+        disable('exec-pause', executionBusy || status !== 'RUNNING');
+        disable('exec-resume', !canResume || resumeNeedsCredentials);
+        if ($('exec-replace')) $('exec-replace').hidden = !resumable.has(status);
+        disable('exec-replace', !canResume);
+        disable('exec-retry', executionBusy || !restartReady() || !retryable.has(status) || !(job?.failedAois > 0));
+        disable('exec-restart-image', executionBusy || !(resumable.has(status) || retryable.has(status)));
+        disable('exec-cancel', executionBusy || !status || terminal.has(status) || status === 'CANCEL_REQUESTED');
+    }
+    function updateDateMode() {
+        if (!$('exec-date')) return;
+        const fixed = $('exec-date-mode').value === 'FIXED_DATE';
+        $('exec-date').disabled = !fixed;
+        $('exec-date').required = fixed;
+    }
+    bind('exec-date-mode', 'change', updateDateMode);
+    updateDateMode();
+
+    function clearCredentials() {
+        for (const id of ['exec-user', 'exec-password', 'exec-token']) if ($(id)) $(id).value = '';
+    }
+    async function makeSession() {
+        const body = {nasaUsername: $('exec-user').value, nasaPassword: $('exec-password').value,
+            copernicusApiToken: $('exec-token').value};
+        try {
+            const response = await request(authApi, 'POST', body);
+            if (!response?.sessionId) throw new Error('Authentication session was not created.');
+            return response.sessionId;
+        } finally { clearCredentials(); }
+    }
+    async function closeUnused(id) {
+        if (!id) return;
+        try { await request(authApi + '/' + id, 'DELETE'); } catch (_) { /* session may already be gone */ }
+    }
+    async function withNewCredentials(run) {
+        if (!$('exec-form').reportValidity()) return;
+        const id = await makeSession();
+        try {
+            put('exec-auth', 'Verifying provider credentials through the execution service…');
+            return await run(id);
+        } catch (error) {
+            // HTTP client rejection is a known unsuccessful submission.
+            // On network/server failure the server might already own the session;
+            // do not close it blindly and risk interrupting accepted work.
+            if (error.status >= 400 && error.status < 500) await closeUnused(id);
+            put('exec-auth', 'Execution was not confirmed. Check the current job status.');
+            throw error;
+        }
+    }
+    async function executionAction(run) {
+        if (executionBusy) return;
+        executionBusy = true;
+        refreshExecutionControls();
+        put('exec-message', '');
+        try { await run(); }
+        catch (error) { put('exec-message', error.message); }
+        finally {
+            executionBusy = false;
+            refreshExecutionControls();
+            await refreshExecution();
+            poll();
+        }
+    }
+    bind('exec-form', 'submit', event => {
+        event.preventDefault();
+        if ($('exec-start').disabled) return;
+        const aoiIds = [...state.selected];
+        const mode = $('exec-date-mode').value;
+        const target = mode === 'FIXED_DATE' ? $('exec-date').value : null;
+        if (mode === 'FIXED_DATE' && !target) { put('exec-message', 'Choose a fixed date.'); return; }
+        const minimumDryAcquisitions = Number($('exec-min').value);
+        if (!aoiIds.length || !confirm('Start NISAR execution for ' + number(aoiIds.length) + ' selected AOIs?')) return;
+        executionAction(() => withNewCredentials(async sid => {
+            const accepted = await request(jobApi, 'POST', {
+                authenticationSessionId: sid, executionScope: 'SELECTED_AOIS', aoiIds,
+                configuration: {satelliteMission: 'NISAR', targetDateMode: mode,
+                    targetDate: target, minimumDryAcquisitions}
+            });
+            sessions.set(accepted.id, sid);
+            chooseJob(accepted.id);
+            put('exec-auth', 'Provider credentials verified.');
+            put('exec-message', 'Execution accepted.');
+        }));
+    });
+    function useLatestImage(retry) {
+        const choice = $('exec-restart-image')?.value || 'default';
+        return choice === 'latest' || (choice === 'default' && retry);
+    }
+    function restartJob(retry, replace) {
+        const id = chosenJob;
+        if (!id) return;
+        const body = {useLatestImage: useLatestImage(retry)};
+        if (body.useLatestImage && !confirm('Use the current Python image? Compatible retained data may be reused.')) return;
+        const send = async sid => {
+            if (sid) body.authenticationSessionId = sid;
+            await request(jobApi + '/' + id + (retry ? '/retry' : '/resume'), 'POST', body);
+            if (sid) sessions.set(id, sid);
+            missingSessions.delete(id);
+            put('exec-auth', 'Provider credentials verified.');
+            put('exec-message', retry ? 'Retry accepted.' : 'Resume accepted.');
+        };
+        executionAction(async () => {
+            try {
+                if (replace || retry) await withNewCredentials(send);
+                else await send(null);
+            } catch (error) {
+                if (/credentials|authentication session/i.test(error.message)) missingSessions.add(id);
+                throw error;
+            }
+        });
+    }
+    bind('exec-resume', 'click', () => { if (!$('exec-resume').disabled) restartJob(false, false); });
+    bind('exec-replace', 'click', () => { if (!$('exec-replace').disabled) restartJob(false, true); });
+    bind('exec-retry', 'click', () => { if (!$('exec-retry').disabled) restartJob(true, true); });
+    bind('exec-pause', 'click', () => {
+        if (!$('exec-pause').disabled) executionAction(() => request(jobApi + '/' + chosenJob + '/pause', 'POST'));
+    });
+    bind('exec-cancel', 'click', () => {
+        if (!$('exec-cancel').disabled && confirm('Cancel this execution job? Saved scientific results will remain.')) {
+            executionAction(() => request(jobApi + '/' + chosenJob + '/cancel', 'POST'));
+        }
+    });
+    function chooseJob(id) {
+        chosenJob = id || '';
+        job = null;
+        detailAoi = null;
+        manualDetail = false;
+        cursor = 0;
+        cursors = [];
+        nextCursor = null;
+        epoch++;
+        clear('exec-aois');
+        clear('exec-history');
+        put('exec-running-aoi', '');
+        put('exec-job-status', chosenJob ? 'Loading job…' : 'No job selected.');
+        put('exec-job-counts', '');
+        put('exec-progress-title', 'Select an AOI to inspect its progress.');
+        put('exec-progress-text', 'No measured progress.');
+        meter('exec-job-meter', null);
+        meter('exec-progress-meter', null);
+        refreshExecutionControls();
+    }
+    bind('exec-jobs', 'change', () => { chooseJob($('exec-jobs').value); refreshExecution(); });
+    bind('exec-prev', 'click', () => { if (cursors.length) { cursor = cursors.pop(); epoch++; refreshExecution(); } });
+    bind('exec-next', 'click', () => { if (nextCursor != null) { cursors.push(cursor); cursor = nextCursor; epoch++; refreshExecution(); } });
+    bind('exec-refresh', 'click', refreshExecution);
+    async function refreshExecution() {
+        if (!visible('execution') || !$('exec-form')) return;
+        if (executionPolling) { executionAgain = true; return; }
+        executionPolling = true;
+        const initialEpoch = epoch;
+        try {
+            const [available, jobs] = await Promise.all([request(jobApi + '/availability'), request(jobApi + '?limit=100')]);
+            if (initialEpoch !== epoch) { executionAgain = true; return; }
+            readiness = available;
+            put('exec-readiness', startReady() ? 'Ready to execute.' :
+                available.authenticationPreflightRunning ? 'Provider verification in progress.' :
+                available.executionRunning ? 'Scientific execution in progress.' :
+                !geoReady() ? 'Complete Geographic Initialization in AOI – SoilGrids first.' :
+                available.executionRetained ? 'Resume or cancel the retained job before starting another job.' :
+                'Wait for Docker, the scientific pipeline, image and acquisition services to be ready.');
+            const individualJobs = jobs.filter(j => j.scope === 'SELECTED_AOIS' && j.configuration?.satelliteMission === 'NISAR');
+            const select = $('exec-jobs');
+            if (chosenJob && !individualJobs.some(j => j.id === chosenJob)) chooseJob('');
+            if (!chosenJob && individualJobs.length) chooseJob((individualJobs.find(j => !terminal.has(j.status)) || individualJobs[0]).id);
+            select.replaceChildren(new Option('Select job', ''), ...individualJobs.map(j => new Option(j.id + ' · ' + j.status, j.id)));
+            select.value = chosenJob;
+            if (!chosenJob) return;
+
+            const id = chosenJob, token = epoch, after = cursor;
+            const [j, aois, running] = await Promise.all([
+                request(jobApi + '/' + id),
+                request(jobApi + '/' + id + '/aois?after=' + after + '&limit=100'),
+                request(jobApi + '/' + id + '/running-aoi')
+            ]);
+            if (token !== epoch) return;
+            job = j;
+            const processed = (j.completedAois || 0) + (j.failedAois || 0) + (j.insufficientAois || 0) + (j.cancelledAois || 0);
+            meter('exec-job-meter', j.totalAois ? 100 * processed / j.totalAois : null);
+            put('exec-job-status', j.status + ' · ' + (j.message || ''));
+            put('exec-job-counts', fmt(processed) + ' / ' + fmt(j.totalAois) + ' processed · ' +
+                fmt(j.completedAois) + ' complete · ' + fmt(j.failedAois) + ' failed · ' +
+                fmt(j.insufficientAois) + ' insufficient · ' + fmt(j.cancelledAois) + ' cancelled');
+            clear('exec-aois');
+            for (const a of aois) row('exec-aois', [a.aoiCode, a.status, a.stage, dailyDate(a.targetDate)], {
+                label: 'Inspect', run: () => { manualDetail = true; detailAoi = a.aoiId; refreshExecution(); }
+            });
+            nextCursor = aois.length === 100 ? aois.at(-1).sequenceNumber : null;
+            disable('exec-next', nextCursor == null);
+            disable('exec-prev', !cursors.length);
+            put('exec-page', 'Page ' + (cursors.length + 1));
+            const active = running?.runningAoi;
+            put('exec-running-aoi', active ? 'Active AOI: ' + active.aoiCode + ' · ' + active.stage : 'No AOI currently running.');
+            if (!manualDetail) detailAoi = active?.aoiId ?? null;
+            if (detailAoi == null) {
+                put('exec-progress-title', 'Select an AOI to inspect its progress.');
+                put('exec-progress-text', 'No AOI currently running.');
+                meter('exec-progress-meter', null);
+                clear('exec-history');
+            } else {
+                const aoiId = detailAoi;
+                const base = jobApi + '/' + id + '/aois/' + aoiId;
+                const [p, history, events] = await Promise.all([
+                    request(base + '/progress'), request(base + '/history?limit=100'), request(base + '/progress/history?limit=100')
+                ]);
+                if (token !== epoch || detailAoi !== aoiId) return;
+                const v = p.progress;
+                put('exec-progress-title', 'AOI ' + aoiId + (v ? ' · ' + v.stage + ' · ' + v.eventStatus : ''));
+                meter('exec-progress-meter', v?.progressPercent);
+                put('exec-progress-text', v ? [
+                    'Progress: ' + fmt(v.progressPercent) + (v.progressPercent == null ? '' : '%'),
+                    'Bytes: ' + size(v.downloadedBytes) + ' / ' + size(v.totalBytes),
+                    'Speed: ' + (v.downloadSpeedBytesPerSecond == null ? '—' : size(v.downloadSpeedBytesPerSecond) + '/s'),
+                    'Elapsed: ' + duration(v.elapsedSeconds), v.trackId ? 'Track: ' + v.trackId : ''
+                ].filter(Boolean).join(' · ') : 'No measured progress.');
+                clear('exec-history');
+                for (const event of [...history, ...events].sort((a, b) =>
+                    new Date(a.recorded_at ?? a.recordedAt) - new Date(b.recorded_at ?? b.recordedAt))) {
+                    row('exec-history', [dateTime(event.recorded_at ?? event.recordedAt), event.stage,
+                        event.status ?? event.event_status ?? event.eventStatus, event.message]);
+                }
+            }
+            const sid = sessions.get(id);
+            if (terminal.has(j.status)) { sessions.delete(id); missingSessions.delete(id); }
+            else if (sid) {
+                try {
+                    const status = await request(authApi + '/' + sid + '/status');
+                    if (token === epoch) put('exec-auth', 'NASA: ' + fmt(status.nasaStatus) + ' · Copernicus: ' + fmt(status.copernicusStatus));
+                } catch (error) {
+                    if (error.status === 404) { sessions.delete(id); missingSessions.add(id); }
+                    put('exec-auth', 'Authentication session status unavailable.');
+                }
+            } else if (j.status === 'CREDENTIALS_REQUIRED' || missingSessions.has(id)) {
+                put('exec-auth', 'Re-enter provider credentials.');
+            }
+        } catch (error) {
+            readiness = null;
+            put('exec-readiness', 'Execution API unavailable.');
+            put('exec-message', error.message);
+        } finally {
+            executionPolling = false;
+            refreshExecutionControls();
+            if (executionAgain) { executionAgain = false; queueMicrotask(refreshExecution); }
+        }
+    }
+
+    // Results: the permanent database contains daily means and run counts.
+    // Do not infer sample statistics, track geometry or job provenance from
+    // the aggregate; do not read deleted temporary JSON/GeoJSON files.
+    const resultLimit = 50;
+    let resultOffset = 0, resultSeq = 0, resultHasNext = false;
+    let resultFilters = null;
+
+    function readResultFilters() {
+        const form = $('res-form');
+        const data = new FormData(form);
+        return {
+            code: String(data.get('aoiCode') || '').trim().toUpperCase(),
+            from: String(data.get('acquisitionFrom') || ''),
+            to: String(data.get('acquisitionTo') || '')
+        };
+    }
+    function renderDailySeries(rows) {
+        clear('res-body');
+        for (const result of rows) {
+            row('res-body', [result.aoiCode, dailyDate(result.acquisitionDate), result.mean, result.runCount, result.measurementUnit]);
+        }
+
+        // Plot exactly the displayed page. Table values remain the source of
+        // truth; chronological intervals follow the acquisition dates.
+        const canvas = $('res-series');
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        const width = canvas.width, height = canvas.height;
+        ctx.clearRect(0, 0, width, height);
+        const points = rows.filter(r => r.mean != null && Number.isFinite(Number(r.mean)))
+            .map(r => ({x: Date.parse(r.acquisitionDate + 'T00:00:00Z'), y: Number(r.mean), unit: r.measurementUnit}))
+            .filter(r => Number.isFinite(r.x)).sort((a,b) => a.x-b.x);
+        if (!points.length || new Set(points.map(p => p.unit)).size > 1) return;
+        const left = 90, right = width - 25, top = 22, bottom = height - 42;
+        const minX = points[0].x, maxX = points.at(-1).x;
+        let minY = Math.min(...points.map(p => p.y)), maxY = Math.max(...points.map(p => p.y));
+        if (maxY === minY) { const delta = Math.max(Math.abs(minY) * 0.05, 0.000001); minY -= delta; maxY += delta; }
+        const x = value => minX === maxX ? (left + right) / 2 : left + (value-minX)/(maxX-minX)*(right-left);
+        const y = value => bottom - (value-minY)/(maxY-minY)*(bottom-top);
+        ctx.font = '12px system-ui, sans-serif';
+        ctx.strokeStyle = '#b8c2c8';
+        ctx.fillStyle = '#657580';
+        ctx.textAlign = 'right';
+        for (let i=0; i<=4; i++) {
+            const value = minY + (maxY-minY)*i/4, py = y(value);
+            ctx.beginPath(); ctx.moveTo(left,py); ctx.lineTo(right,py); ctx.stroke();
+            ctx.fillText(Number(value.toPrecision(5)).toString(), left-8, py+4);
+        }
+        ctx.textAlign = 'left';
+        ctx.fillText(dailyDate(new Date(minX).toISOString().slice(0,10)), left, bottom+23);
+        if (maxX !== minX) {
+            ctx.textAlign = 'right';
+            ctx.fillText(dailyDate(new Date(maxX).toISOString().slice(0,10)), right, bottom+23);
+        }
+        ctx.strokeStyle = colors.selected; ctx.fillStyle = colors.selected; ctx.lineWidth = 2;
+        ctx.beginPath();
+        points.forEach((point,i) => { if (i===0) ctx.moveTo(x(point.x),y(point.y)); else ctx.lineTo(x(point.x),y(point.y)); });
+        ctx.stroke();
+        for (const point of points) {
+            ctx.beginPath(); ctx.arc(x(point.x),y(point.y),3.5,0,Math.PI*2); ctx.fill();
+        }
+        ctx.lineWidth = 1;
+    }
+    async function loadDailyResults() {
+        if (!visible('results') || !$('res-form')) return;
+        const seq = ++resultSeq;
+        put('res-message', 'Loading…');
+        disable('res-prev', true); disable('res-next', true);
+        try {
+            const summary = await request(resultApi + '/daily/summary');
+            if (seq !== resultSeq) return;
+            put('res-aois', number(summary.processedAois));
+            put('res-total', number(summary.availableResults));
+            const f = resultFilters || (resultFilters = readResultFilters());
+            if (!f.code) {
+                renderDailySeries([]);
+                put('res-page', '—');
+                put('res-message', 'Enter an AOI code to view its acquisition history.');
+                return;
+            }
+            if (f.from && f.to && f.from > f.to) throw new Error('Acquisition start date cannot be after end date.');
+            const aoi = await api('/aois/by-code?' + new URLSearchParams({code: f.code}));
+            const query = new URLSearchParams({limit: String(resultLimit + 1), offset: String(resultOffset)});
+            if (f.from) query.set('acquisitionFrom', f.from);
+            if (f.to) query.set('acquisitionTo', f.to);
+            const data = await request(resultApi + '/daily/aoi/' + aoi.id + '?' + query);
+            if (seq !== resultSeq) return;
+            resultHasNext = data.length > resultLimit;
+            const rows = data.slice(0, resultLimit);
+            renderDailySeries(rows);
+            put('res-page', rows.length ? number(resultOffset + 1) + '–' + number(resultOffset + rows.length) : '—');
+            put('res-message', rows.length ? aoi.code + ' · UTC acquisition dates' : 'No daily results for this AOI and date range.');
+            disable('res-prev', resultOffset === 0);
+            disable('res-next', !resultHasNext);
+        } catch (error) {
+            if (seq === resultSeq) {
+                renderDailySeries([]);
+                put('res-page', '—');
+                put('res-message', error.message);
+                disable('res-prev', resultOffset === 0);
+            }
+        }
+    }
+    bind('res-form', 'submit', event => {
+        event.preventDefault();
+        resultFilters = readResultFilters(); resultOffset = 0; loadDailyResults();
+    });
+    bind('res-reset', 'click', () => { $('res-form').reset(); resultFilters = readResultFilters(); resultOffset = 0; loadDailyResults(); });
+    bind('res-refresh', 'click', () => { resultFilters = readResultFilters(); resultOffset = 0; loadDailyResults(); });
+    bind('res-prev', 'click', () => { resultOffset = Math.max(0,resultOffset-resultLimit); loadDailyResults(); });
+    bind('res-next', 'click', () => { if (resultHasNext) { resultOffset += resultLimit; loadDailyResults(); } });
+
+    // Individual management: read-only storage measurements and explicit
+    // server-owned deletion preview. No scientific aggregate deletion.
+    let managementSeq = 0, previewSeq = 0, preview = null, managementBusy = false;
+    function renderManagementButtons() {
+        disable('mgmt-delete-temp', managementBusy || !preview?.summary?.canDeleteTemporaryFiles);
+        disable('mgmt-delete-job', managementBusy || !preview?.summary?.canDeleteJob);
+    }
+    function clearPreview() {
+        ++previewSeq;
+        preview = null;
+        clear('mgmt-files');
+        if ($('mgmt-preview')) $('mgmt-preview').hidden = true;
+        renderManagementButtons();
+    }
+    async function refreshManagement() {
+        if (!visible('management') || !$('mgmt-jobs') || managementBusy) return;
+        const seq = ++managementSeq;
+        clearPreview();
+        put('mgmt-message', 'Loading…');
+        const [storage, jobs] = await Promise.allSettled([
+            request('/api/management/storage'), request(managementApi + '?limit=100')
+        ]);
+        if (seq !== managementSeq) return;
+        const errors = [];
+        if (storage.status === 'fulfilled') {
+            const s = storage.value;
+            put('mgmt-storage-root', s.storageRoot);
+            put('mgmt-total', size(s.totalBytes));
+            put('mgmt-used', size(s.usedBytes));
+            put('mgmt-free', size(s.usableBytes));
+            put('mgmt-storage-warning', s.belowRecommendedSpace ?
+                'Free space is below the recommended ' + size(s.recommendedFreeBytes) + '.'
+                : '');
+        } else {
+            for (const id of ['mgmt-storage-root','mgmt-total','mgmt-used','mgmt-free','mgmt-storage-warning']) put(id, '—');
+            errors.push(storage.reason.message);
+        }
+        clear('mgmt-jobs');
+        if (jobs.status === 'fulfilled') {
+            for (const summary of jobs.value) {
+                const j = summary.job;
+                row('mgmt-jobs', [j.id, j.status, dateTime(j.createdAt), j.totalAois, j.completedAois,
+                    j.failedAois, summary.batchCount, summary.retainedBatchCount], {
+                    label: 'Inspect files', run: () => inspectJob(j.id)
+                });
+            }
+            if (!jobs.value.length) put('mgmt-message', 'No Individual jobs found.');
+            else put('mgmt-message', '');
+        } else errors.push(jobs.reason.message);
+        if (errors.length) put('mgmt-message', errors.join(' · '));
+    }
+    async function inspectJob(id) {
+        if (managementBusy) return;
+        clearPreview();
+        const seq = ++previewSeq;
+        put('mgmt-message', 'Inspecting job-owned files…');
+        try {
+            const data = await request(managementApi + '/' + id + '/deletion-preview');
+            if (seq !== previewSeq) return;
+            preview = data;
+            $('mgmt-preview').hidden = false;
+            put('mgmt-preview-job', data.summary.job.id);
+            put('mgmt-preview-status', data.summary.job.status);
+            put('mgmt-preview-size', size(data.estimatedReclaimableBytes));
+            put('mgmt-preview-note', 'Scientific results and the aggregation ledger are preserved. ' +
+                (data.summary.requiresDiscardRetryData ? 'Deleting this job also discards its retry data. ' : '') +
+                'Unattributed result files are excluded from deletion.');
+            for (const item of data.files || []) row('mgmt-files', [item.relativePath, size(item.logicalBytes)]);
+            put('mgmt-message', '');
+            renderManagementButtons();
+        } catch (error) { if (seq === previewSeq) put('mgmt-message', error.message); }
+    }
+    async function deleteJob(mode) {
+        if (!preview || managementBusy) return;
+        const id = preview.summary.job.id;
+        managementBusy = true;
+        renderManagementButtons();
+        try {
+            // Refresh the preview before showing the destructive confirmation.
+            const current = await request(managementApi + '/' + id + '/deletion-preview');
+            const history = mode === 'JOB_AND_TEMPORARY_FILES';
+            if (!(history ? current.summary.canDeleteJob : current.summary.canDeleteTemporaryFiles)) {
+                throw new Error('Deletion is no longer available for this job.');
+            }
+            if (!confirm((history ? 'Delete the job history and owned temporary files?' : 'Delete only the job-owned temporary files?') +
+                '\nJob: ' + id + '\nEstimated space: ' + size(current.estimatedReclaimableBytes) +
+                '\nScientific results and aggregation ledger will be preserved.')) return;
+            const discardRetryData = history && current.summary.requiresDiscardRetryData;
+            if (discardRetryData && !confirm('Permanently discard retained retry data and the ability to retry this job?')) return;
+            const result = await request(managementApi + '/' + id + '/delete', 'POST',
+                {mode, confirmed: true, discardRetryData: Boolean(discardRetryData)});
+            managementBusy = false;
+            await refreshManagement();
+            put('mgmt-message', 'Deletion completed. Estimated space removed: ' +
+                size(result.estimatedRemovedBytes) + '. Scientific results preserved.');
+        } catch (error) {
+            clearPreview();
+            put('mgmt-message', error.message);
+        } finally {
+            managementBusy = false;
+            renderManagementButtons();
+            poll();
+        }
+    }
+    bind('mgmt-refresh', 'click', refreshManagement);
+    bind('mgmt-delete-temp', 'click', () => deleteJob('TEMPORARY_FILES'));
+    bind('mgmt-delete-job', 'click', () => deleteJob('JOB_AND_TEMPORARY_FILES'));
+
+    // Refresh selection controls immediately when the shared map changes,
+    // without replacing the existing explorer's selection rendering.
+    const originalRedrawSelection = redrawSelection;
+    redrawSelection = function () { originalRedrawSelection(); refreshExecutionControls(); };
+    setInterval(() => {
+        if (visible('execution')) { refreshExecutionControls(); refreshExecution(); }
+    }, 3000);
+    refreshExecutionControls();
+    if (visible('execution')) refreshExecution();
+    if (visible('results')) loadDailyResults();
+    if (visible('management')) refreshManagement();
+});

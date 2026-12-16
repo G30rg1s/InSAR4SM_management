@@ -779,7 +779,7 @@ public class InSAR4SMProcessingResult {
 
             throw new IllegalArgumentException(
                     "Minimum dry acquisitions "
-                            + "must be between 3 and 5."
+                            + "must be between 2 and 5."
             );
         }
 

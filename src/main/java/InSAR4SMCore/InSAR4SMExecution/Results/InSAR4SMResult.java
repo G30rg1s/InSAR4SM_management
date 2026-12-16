@@ -46,6 +46,44 @@ public record InSAR4SMResult(
 
 ) {
 
+    /** Persistent AOI-level aggregate; independent of job and temporary files. */
+    public record DailyAggregate(
+            long aoiId,
+            String aoiCode,
+            LocalDate acquisitionDate,
+            double mean,
+            long runCount,
+            String measurementUnit
+    ) {
+        public DailyAggregate {
+            Objects.requireNonNull(acquisitionDate, "Acquisition date is required.");
+            if (aoiId <= 0 || aoiCode == null || !aoiCode.matches("AOI-\\d+-\\d+")
+                    || !Double.isFinite(mean) || runCount <= 0
+                    || measurementUnit == null || measurementUnit.isBlank()) {
+                throw new IllegalArgumentException("Invalid daily aggregate.");
+            }
+        }
+    }
+
+    /** One validated logical-run contribution, used transiently before commit. */
+    public record DailyContribution(
+            UUID jobId,
+            long aoiId,
+            String aoiCode,
+            LocalDate acquisitionDate,
+            double mean,
+            String measurementUnit
+    ) {
+        public DailyContribution {
+            Objects.requireNonNull(jobId, "Job ID is required.");
+            new DailyAggregate(aoiId, aoiCode, acquisitionDate, mean, 1, measurementUnit);
+        }
+    }
+
+    public LocalDate acquisitionDayUtc() {
+        return acquisitionDate.atZone(ZoneOffset.UTC).toLocalDate();
+    }
+
     public enum SampleKind {
 
         GRID_POINT,
@@ -324,7 +362,7 @@ public record InSAR4SMResult(
         Objects.requireNonNull(registeredAt);
 
         if (aoiId <= 0
-                || minimumDryAcquisitions < 3
+                || minimumDryAcquisitions < 2
                 || minimumDryAcquisitions > 5
                 || sizeBytes <= 0) {
 

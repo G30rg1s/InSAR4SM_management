@@ -55,16 +55,24 @@ public class InSAR4SMDataCleanupService {
             if (batch.isCleaned()) {
                 return new CleanupResult(id, 0, 0, 0);
             }
+            var status = batch.getStatus();
+            if (status != InSAR4SMDataBatch.Status.READY
+                    && status != InSAR4SMDataBatch.Status.PROCESSING
+                    && status != InSAR4SMDataBatch.Status.CLEANUP_PENDING) {
+                throw new IllegalStateException("Unsuccessful batch must be retained for retry.");
+            }
+            if (batch.getProcessedAoiIds().isEmpty()
+                    || !batch.getProcessedAoiIds().contains(batch.getInitialAoiId())
+                    || !batch.getProcessedAoiIds().containsAll(batch.getFullyCoveredAoiIds())) {
+                throw new IllegalStateException("Batch has no confirmed seed completion or has pending covered AOIs.");
+            }
             assertContainersStopped();
             Path root = storageRoot();
             List<Path> targets = collectTargets(root, id);
             for (Path target : targets) {
                 validateTarget(root, target);
             }
-            if (discardPendingCandidates
-                    && batch.getStatus() != InSAR4SMDataBatch.Status.CLEANUP_PENDING) {
-                batch.invalidateCoverage();
-            }
+            // The legacy flag must never bypass the pending-AOI protection.
             batch.markCleanupPending();
             int unavailable = inventoryService.markBatchUnavailable(id);
             int removed = 0;
@@ -78,6 +86,44 @@ public class InSAR4SMDataCleanupService {
             int missing = inventoryService.markBatchMissing(id);
             batch.markCleaned();
             return new CleanupResult(id, removed, unavailable, missing);
+        }
+    }
+
+    /** Call only after the results transaction has returned successfully.
+     * The caller must serialize this operation with scheduling and retry.
+     */
+    public boolean cleanupCommittedResult(InSAR4SMDataBatch batch,
+            InSAR4SMCore.InSAR4SMExecution.Processing.InSAR4SMProcessingResult result) {
+        Objects.requireNonNull(batch);
+        Objects.requireNonNull(result);
+        synchronized (batch) {
+            if (!result.isSuccessful() || result.getAoiId() == null
+                    || !batch.getProcessedAoiIds().contains(result.getAoiId())
+                    || !batch.getTargetDate().equals(result.getTargetDate())
+                    || !result.getAoiCode().matches("AOI-\\d+-\\d+")
+                    || !result.getExecutionId().matches("[A-Za-z0-9][A-Za-z0-9_-]{0,100}")
+                    || !result.getProcessingAttemptId().matches("[A-Za-z0-9][A-Za-z0-9_-]{0,100}")) {
+                throw new IllegalStateException("Result is not confirmed as processed.");
+            }
+            String suffix = result.getAoiCode() + "/NISAR/" + result.getExecutionId()
+                    + "/" + result.getProcessingAttemptId();
+            String manifest = "processing/batches/" + batch.getBatchId() + "/"
+                    + suffix + "/processing-result.json";
+            if (!manifest.equals(result.getResultManifestPath())) {
+                throw new IllegalStateException("Result manifest does not belong to batch.");
+            }
+            Path root = storageRoot();
+            Path target = root.resolve("results").resolve(suffix);
+            validateTarget(root, target);
+            for (var file : result.getAllOutputFiles()) {
+                Path relative = Path.of(file.relativePath());
+                if (relative.isAbsolute() || !relative.equals(relative.normalize())
+                        || !root.resolve(relative).startsWith(target)) {
+                    throw new IllegalStateException("Output outside committed attempt.");
+                }
+            }
+            assertContainersStopped();
+            return deleteTree(root, target);
         }
     }
 

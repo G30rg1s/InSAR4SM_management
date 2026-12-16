@@ -9,6 +9,8 @@ import InSAR4SMCore.InSAR4SMDataAcquisition.AdministrativeBoundaries.Administrat
 
 import InSAR4SMCore.InSAR4SMDataAcquisition.SoilGrids.SoilGridsAcquisitionService;
 
+import InSAR4SMCore.InSAR4SMExecution.Jobs.InSAR4SMExecutionService;
+
 import InSAR4SMCore.InSAR4SMProgress.Visualization.ProgressService;
 import InSAR4SMCore.InSAR4SMProgress.Visualization.ProgressSnapshot;
 
@@ -17,6 +19,7 @@ import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
@@ -68,6 +71,9 @@ public class DashboardJobs {
 
     private final ProgressService progressService;
 
+    // Lazy lookup: the execution service already depends on DashboardJobs.
+    private final ObjectProvider<InSAR4SMExecutionService> executionServiceProvider;
+
     private final ExecutorService worker =
             Executors.newFixedThreadPool(4);
 
@@ -118,7 +124,43 @@ public class DashboardJobs {
     // Job execution
     // --------------------------------------------------
 
-    private synchronized Status start(
+    private Status start(
+            String key,
+            String name,
+            long total,
+            Work work
+    ) {
+
+        InSAR4SMExecutionService executionService =
+                executionServiceProvider.getObject();
+
+        // Use the same lifecycle monitor as scientific start/retry/resume
+        // and management deletion. Publish RUNNING before releasing it.
+        synchronized (executionService) {
+
+            if (!supportingJobsAllowed(executionService.availability())) {
+
+                throw new IllegalStateException(
+                        "Wait until the scientific execution or authentication "
+                                + "preflight has stopped and Docker confirms "
+                                + "that no scientific containers are active."
+                );
+            }
+
+            return startLocked(key, name, total, work);
+        }
+    }
+
+    private static boolean supportingJobsAllowed(
+            Map<String, Object> availability
+    ) {
+
+        return Boolean.FALSE.equals(availability.get("executionRunning"))
+                && Boolean.FALSE.equals(availability.get("authenticationPreflightRunning"))
+                && Boolean.TRUE.equals(availability.get("scientificContainersIdle"));
+    }
+
+    private Status startLocked(
             String key,
             String name,
             long total,
@@ -956,6 +998,40 @@ public class DashboardJobs {
     // --------------------------------------------------
     // Availability and frontend button states
     // --------------------------------------------------
+
+    /**
+     * UI availability includes scientific execution state. The underlying
+     * geographic availability method must remain independent: it is also
+     * called by InSAR4SMExecutionService to validate scientific starts.
+     */
+    public Map<String, Object> getDashboardAvailability() {
+
+        Map<String, Object> availability =
+                new LinkedHashMap<>(
+                        executionServiceProvider.getObject().availability()
+                );
+
+        boolean allowed = supportingJobsAllowed(availability);
+
+        availability.put("supportingJobsAllowed", allowed);
+
+        if (!allowed) {
+
+            for (String key : List.of(
+                    "canDownloadGISCO",
+                    "canDownloadOSM",
+                    "canInitializeGrid",
+                    "canDownloadAdministrativeBoundaries",
+                    "canDownloadAOIs",
+                    "canDownloadSoilGrids"
+            )) {
+
+                availability.put(key, false);
+            }
+        }
+
+        return availability;
+    }
 
     public Map<String, Object> getAvailability() {
 

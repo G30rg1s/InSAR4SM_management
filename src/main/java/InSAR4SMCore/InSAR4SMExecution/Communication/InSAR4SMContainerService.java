@@ -1,5 +1,6 @@
 package InSAR4SMCore.InSAR4SMExecution.Communication;
 
+import InSAR4SMCore.InSAR4SMStorage.InSAR4SMStorageService;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.model.Bind;
@@ -17,10 +18,12 @@ import com.github.dockerjava.api.model.Volume;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -28,10 +31,14 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
@@ -96,6 +103,17 @@ public class InSAR4SMContainerService {
 
     private final InSAR4SMContainerConfiguration configuration;
 
+    private final InSAR4SMStorageService storageService;
+
+    // A small emergency reserve protects management database/log writes.
+    // The recommended installation space (5 GB) remains advisory only.
+    private final long emergencyReserveBytes;
+
+    // One Individual scientific worker. Preserve a storage stop reason
+    // even if free space recovers before the Java worker sees the outcome.
+    private final AtomicReference<String> storageInterruption =
+            new AtomicReference<>();
+
     private final ConcurrentMap<String, ActiveExecution>
             activeExecutions = new ConcurrentHashMap<>();
 
@@ -104,15 +122,92 @@ public class InSAR4SMContainerService {
         private volatile String containerId;
 
         private volatile boolean cancellationRequested;
+        private volatile boolean storageMonitoring;
+        private volatile String storageStopReason;
     }
 
     public InSAR4SMContainerService(
             @Qualifier("inSAR4SMImagePullClient")
             DockerClient dockerClient,
-            InSAR4SMContainerConfiguration configuration) {
+            InSAR4SMContainerConfiguration configuration,
+            InSAR4SMStorageService storageService,
+            @Value("${insar4sm.storage.emergency-reserve-bytes:67108864}")
+            long emergencyReserveBytes) {
+
+        if (emergencyReserveBytes < 0) {
+            throw new IllegalArgumentException("Invalid storage emergency reserve.");
+        }
 
         this.dockerClient = dockerClient;
         this.configuration = configuration;
+        this.storageService = storageService;
+        this.emergencyReserveBytes = emergencyReserveBytes;
+    }
+
+    /** Live measurement; never uses the 5 GB installer recommendation as a hard limit. */
+    public Optional<String> storageBlockReason() {
+        try {
+            var snapshot = storageService.getStorageSnapshot();
+            if (snapshot.usableBytes() <= emergencyReserveBytes) {
+                return Optional.of("Shared storage is critically low; free space before resuming.");
+            }
+            return Optional.empty();
+        } catch (IOException | RuntimeException exception) {
+            return Optional.of("Shared storage is unavailable or not writable.");
+        }
+    }
+
+    /** A storage-related interruption remains visible until an explicit new start/resume. */
+    public Optional<String> storageInterruptionReason() {
+        return Optional.ofNullable(storageInterruption.get());
+    }
+
+    /**
+     * Called by the Individual execution service while holding its lifecycle
+     * monitor and after verifying that no scientific containers remain.
+     */
+    public void resetStorageInterruption() {
+        storageBlockReason().ifPresent(reason -> {
+            throw new IllegalStateException(reason);
+        });
+        storageInterruption.set(null);
+    }
+
+    private void recordStorageStop(ActiveExecution execution, String reason) {
+        execution.storageStopReason = reason;
+        storageInterruption.compareAndSet(null, reason);
+    }
+
+    private void requireStorage(ActiveExecution execution) throws IOException {
+        var problem = storageInterruptionReason().or(this::storageBlockReason);
+        if (problem.isPresent()) {
+            recordStorageStop(execution, problem.get());
+            throw new IOException(problem.get());
+        }
+    }
+
+    private ScheduledExecutorService monitorStorage(ActiveExecution execution, String containerId) {
+        ScheduledExecutorService monitor = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread thread = new Thread(r, "insar4sm-storage-monitor");
+            thread.setDaemon(true);
+            return thread;
+        });
+        execution.storageMonitoring = true;
+        monitor.scheduleWithFixedDelay(() -> {
+            if (!execution.storageMonitoring || execution.cancellationRequested) return;
+            var problem = storageBlockReason();
+            if (problem.isEmpty() || !execution.storageMonitoring || execution.cancellationRequested) return;
+
+            // Do not set user cancellation or delete data. Gracefully stop
+            // this container, allowing the job service to pause and retain it.
+            boolean firstStop = execution.storageStopReason == null;
+            recordStorageStop(execution, problem.get());
+            if (firstStop) {
+                LOGGER.warn("Stopping scientific container because shared storage cannot safely continue.");
+            }
+            stopContainer(containerId);
+        }, 1, 1, TimeUnit.SECONDS);
+        return monitor;
     }
 
     public boolean isDockerAvailable() {
@@ -297,8 +392,12 @@ public class InSAR4SMContainerService {
         }
 
         boolean interrupted = false;
+        ScheduledExecutorService storageMonitor = null;
 
         try {
+            // Fail before creating a container if shared storage cannot safely continue.
+            requireStorage(activeExecution);
+
             if (authenticated) {
                 byte[] json = JSON.writeValueAsBytes(Map.of(
                         "nasaUsername", credentials.get(0),
@@ -438,8 +537,10 @@ public class InSAR4SMContainerService {
                             status = ExecutionStatus.CANCELLED;
                             errorMessage = "Execution cancelled before container start.";
                         } else {
+                            requireStorage(activeExecution);
                             dockerClient.startContainerCmd(containerId).exec();
                             startedAt = Instant.now();
+                            storageMonitor = monitorStorage(activeExecution, containerId);
                             LOGGER.info("Started InSAR4SM execution {} using image {} at {}",
                                     executionId, imageId, startedAt);
 
@@ -454,6 +555,8 @@ public class InSAR4SMContainerService {
                             }
                             exitCode = (long) dockerClient.waitContainerCmd(containerId)
                                     .start().awaitStatusCode();
+                            activeExecution.storageMonitoring = false;
+                            if (storageMonitor != null) storageMonitor.shutdownNow();
                             if (!callback.awaitCompletion(60, TimeUnit.SECONDS)) {
                                 throw new IllegalStateException("Container output did not close.");
                             }
@@ -467,6 +570,12 @@ public class InSAR4SMContainerService {
 
                         errorMessage =
                                 "Execution cancelled.";
+
+                    } else if (activeExecution.storageStopReason != null) {
+
+                        status = ExecutionStatus.FAILED;
+                        exitCode = null;
+                        errorMessage = activeExecution.storageStopReason;
 
                     } else if (Long.valueOf(0L).equals(exitCode)) {
 
@@ -511,6 +620,21 @@ public class InSAR4SMContainerService {
             );
 
         } finally {
+
+            activeExecution.storageMonitoring = false;
+            if (storageMonitor != null) storageMonitor.shutdownNow();
+
+            // Also handle a filesystem failure detected between monitoring
+            // ticks, and preserve the specific storage reason for orchestration.
+            if (status != ExecutionStatus.COMPLETED
+                    && !activeExecution.cancellationRequested) {
+                storageBlockReason().ifPresent(reason -> recordStorageStop(activeExecution, reason));
+                if (activeExecution.storageStopReason != null) {
+                    status = ExecutionStatus.FAILED;
+                    exitCode = null;
+                    errorMessage = activeExecution.storageStopReason;
+                }
+            }
 
             if (containerId != null) {
 

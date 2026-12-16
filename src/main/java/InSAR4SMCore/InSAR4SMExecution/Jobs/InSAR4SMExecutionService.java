@@ -11,13 +11,23 @@ import InSAR4SMCore.InSAR4SMExecution.Jobs.InSAR4SMAOIExecution.Stage;
 import InSAR4SMCore.InSAR4SMExecution.Processing.InSAR4SMScientificPipeline;
 import InSAR4SMCore.InSAR4SMExecution.Processing.InSAR4SMScientificPipeline.BatchExecution;
 import InSAR4SMCore.InSAR4SMExecution.Jobs.InSAR4SMAOISchedulingService.Selection;
+import InSAR4SMCore.InSAR4SMExecution.Jobs.InSAR4SMAOISchedulingService.RetainedBatchException;
+import com.github.dockerjava.api.DockerClient;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import InSAR4SMCore.InSAR4SMExecution.Jobs.InSAR4SMExecutionRepository.ProgressUpdate;
@@ -26,7 +36,10 @@ import static InSAR4SMCore.InSAR4SMExecution.Jobs.InSAR4SMExecutionStatus.*;
 
 @Service
 public class InSAR4SMExecutionService {
-    /** Implemented by the forthcoming authenticated scientific pipeline.
+    private static final Logger LOGGER = LoggerFactory.getLogger(InSAR4SMExecutionService.class);
+    private static final ZoneId EXECUTION_TIME_ZONE = ZoneId.of("Europe/Athens");
+
+    /** Contract implemented by the authenticated scientific pipeline.
      * COMPLETED must mean validated results have been durably persisted.
      * The implementation owns provider authentication, retries, dry search,
      * exact input manifests, dataset reuse and result validation.
@@ -65,20 +78,29 @@ public class InSAR4SMExecutionService {
     private final SoilGridsDataService soilGrids;
     private final ObjectProvider<ScientificPipeline> pipelineProvider;
     private final InSAR4SMAOISchedulingService scheduling;
+    private final DockerClient dockerClient;
+    private final JdbcTemplate managementDb;
+    private final TransactionTemplate managementTransaction;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> new Thread(r,"insar4sm-job-worker"));
     private final Map<UUID,UUID> sessions = new HashMap<>();
     private UUID activeJob;
     private UUID retainedJob;
     private boolean shuttingDown;
     private boolean authenticationPreflight;
+    private UUID preflightJob;
 
     public InSAR4SMExecutionService(InSAR4SMExecutionRepository repository,
                                     InSAR4SMExecutionConfigurationValidator validator, InSAR4SMAuthenticationService authentication,
                                     InSAR4SMContainerService containers, DashboardJobs dashboard, DashboardStore store,
-                                    AOIRepository aois, SoilGridsDataService soilGrids, ObjectProvider<ScientificPipeline> pipelineProvider, InSAR4SMAOISchedulingService scheduling) {
+                                    AOIRepository aois, SoilGridsDataService soilGrids, ObjectProvider<ScientificPipeline> pipelineProvider, InSAR4SMAOISchedulingService scheduling,
+                                    @Qualifier("inSAR4SMImagePullClient") DockerClient dockerClient,
+                                    JdbcTemplate managementDb, PlatformTransactionManager transactionManager) {
         this.repository=repository; this.validator=validator; this.authentication=authentication;
         this.containers=containers; this.dashboard=dashboard; this.store=store; this.aois=aois;
         this.soilGrids=soilGrids; this.pipelineProvider=pipelineProvider; this.scheduling=scheduling;
+        this.dockerClient=Objects.requireNonNull(dockerClient);
+        this.managementDb=Objects.requireNonNull(managementDb);
+        this.managementTransaction=new TransactionTemplate(Objects.requireNonNull(transactionManager));
     }
     @PostConstruct public void recover() { repository.recoverInterrupted(); }
     public synchronized Map<String,Object> availability() {
@@ -90,6 +112,12 @@ public class InSAR4SMExecutionService {
         a.put("dockerAvailable",containers.isDockerAvailable());
         a.put("imageAvailable",containers.isImageAvailable());
         a.put("sharedVolumeAvailable",containers.isSharedVolumeAvailable());
+        var storage = containers.storageBlockReason();
+        a.put("storageAvailable", storage.isEmpty());
+        a.put("storageBlockReason", storage.orElse(null));
+        a.put("storageInterruptionReason", containers.storageInterruptionReason().orElse(null));
+        a.put("scientificContainersIdle",scientificContainersIdle());
+        a.put("executionRetained",retainedJob!=null);
         return a;
     }
     private ScientificPipeline requireReady() {
@@ -103,8 +131,69 @@ public class InSAR4SMExecutionService {
         if(!(p instanceof InSAR4SMScientificPipeline) || !p.isReady()) throw new IllegalStateException("Scientific pipeline integration is not ready.");
         if(!containers.isDockerAvailable() || !containers.isImageAvailable() || !containers.isSharedVolumeAvailable())
             throw new IllegalStateException("Docker, image or shared volume unavailable.");
+        requireNoScientificContainers();
+        // Check live space, not the previous run's latched interruption.
+        containers.storageBlockReason().ifPresent(reason -> {
+            throw new IllegalStateException(reason);
+        });
         return p;
     }
+
+    private Optional<String> storagePauseReason() {
+        return containers.storageInterruptionReason().or(containers::storageBlockReason);
+    }
+
+    private static final class StoragePauseException extends IllegalStateException {
+        private StoragePauseException(String reason) {
+            super(reason);
+        }
+    }
+
+    private void requireExecutionStorage() {
+        storagePauseReason().ifPresent(reason -> {
+            throw new StoragePauseException(reason);
+        });
+    }
+
+    private void verifyBeforeExecution(UUID session, String sensor, String imageId) {
+        try {
+            authentication.verifyBeforeExecution(session, sensor, imageId);
+        } catch (RuntimeException exception) {
+            var reason = storagePauseReason();
+            if (reason.isPresent()) {
+                throw new IllegalStateException(reason.get(), exception);
+            }
+            throw exception;
+        }
+    }
+
+    /** Check Docker itself, not just the current Java process's active map. */
+    private boolean scientificContainersIdle() {
+        try {
+            return containers.getActiveExecutionCount() == 0
+                    && dockerClient.listContainersCmd().withShowAll(false)
+                    .withLabelFilter(Map.of("insar4sm.role", "execution"))
+                    .exec().isEmpty();
+        } catch (RuntimeException exception) {
+            return false;
+        }
+    }
+
+    private void requireNoScientificContainers() {
+        if (!scientificContainersIdle()) {
+            throw new IllegalStateException("Scientific containers are still active or Docker state cannot be verified.");
+        }
+    }
+
+    /** Management must not remove a job from underneath its worker or preflight. */
+    public synchronized boolean isJobActive(UUID id) {
+        return id != null && (id.equals(activeJob) || id.equals(preflightJob));
+    }
+
+    public synchronized boolean isJobReserved(UUID id) {
+        return isJobActive(id) || (id != null && id.equals(retainedJob));
+    }
+
     private void requireSession(UUID session) {
         if(session==null || !authentication.sessionExists(session) || !authentication.hasCredentials(session))
             throw new IllegalArgumentException("An authentication session with credentials is required.");
@@ -128,17 +217,20 @@ public class InSAR4SMExecutionService {
             requireReady();
             if (retainedJob != null) throw new IllegalStateException("Resume or cancel the retained job first.");
             requireSession(session);
-            imageId=containers.resolveImageId();
+            imageId=requiredImageId(containers.resolveImageId());
+            containers.resetStorageInterruption();
             authenticationPreflight=true;
         }
         boolean ownsPreflight=true;
         try {
             // No job, AOI preparation or scientific download before provider verification.
-            authentication.verifyBeforeExecution(session,sensor,imageId);
+            verifyBeforeExecution(session,sensor,imageId);
             synchronized(this) {
                 authenticationPreflight=false;
+                preflightJob=null;
                 ownsPreflight=false;
                 ScientificPipeline p=requireReady();
+                requireExecutionStorage();
                 if (retainedJob != null) throw new IllegalStateException("Resume or cancel the retained job first.");
                 requireSession(session);
                 if(!authentication.isVerifiedFor(session,sensor,imageId))
@@ -150,7 +242,12 @@ public class InSAR4SMExecutionService {
                 return get(id);
             }
         } finally {
-            synchronized(this) { if(ownsPreflight) authenticationPreflight=false; }
+            synchronized(this) {
+                if(ownsPreflight) {
+                    authenticationPreflight=false;
+                    preflightJob=null;
+                }
+            }
         }
     }
 
@@ -186,65 +283,154 @@ public class InSAR4SMExecutionService {
         }
     }
     public synchronized InSAR4SMExecutionJob pause(UUID id) {
-        if(!id.equals(activeJob) || get(id).status()!=RUNNING) throw new IllegalStateException("Job is not running.");
+        if(id == null || !id.equals(activeJob) || get(id).status()!=RUNNING) throw new IllegalStateException("Job is not running.");
         repository.jobStatus(id,PAUSE_REQUESTED,"Pause after current AOI"); return get(id);
     }
-    private void requireResumable(UUID id, InSAR4SMExecutionJob job, ScientificPipeline p) {
-        if(!Set.of(PAUSED,CREDENTIALS_REQUIRED,INTERRUPTED).contains(job.status()))
-            throw new IllegalStateException("Job cannot be resumed.");
-        if(job.status()==INTERRUPTED && !p.canResumeInterrupted(id))
-            throw new IllegalStateException("Old containers and interrupted work must be reconciled first.");
+    private static String requiredImageId(String imageId) {
+        if (imageId == null || imageId.isBlank()) {
+            throw new IllegalStateException("Pinned scientific image is unavailable.");
+        }
+        return imageId;
     }
 
-    public InSAR4SMExecutionJob resume(UUID id,UUID replacementSession) {
+    private String selectImage(InSAR4SMExecutionJob job, boolean useLatestImage) {
+        try {
+            String requested = requiredImageId(useLatestImage ? containers.resolveImageId() : job.imageId());
+            return requiredImageId(dockerClient.inspectImageCmd(requested).exec().getId());
+        } catch (RuntimeException exception) {
+            throw new IllegalStateException("Pinned image is unavailable. Select the current image to resume or retry.", exception);
+        }
+    }
+
+    private void requireRestartable(InSAR4SMExecutionJob job, boolean retry) {
+        if (retry) {
+            if (!Set.of(FAILED, PARTIALLY_COMPLETED).contains(job.status()) || job.failedAois() <= 0) {
+                throw new IllegalStateException("Job has no failed AOIs eligible for retry.");
+            }
+        } else if (!Set.of(PAUSED, CREDENTIALS_REQUIRED, INTERRUPTED).contains(job.status())) {
+            throw new IllegalStateException("Job cannot be resumed.");
+        }
+
+        // The scheduler restores/validates its durable checkpoint on next().
+        // The old pipeline's canResumeInterrupted() returns false unconditionally.
+        // Instead, verify that the previous worker and Docker containers are gone.
+        requireNoScientificContainers();
+        if (retainedJob != null && !retainedJob.equals(job.id())) {
+            throw new IllegalStateException("Resume or cancel the other retained job first.");
+        }
+    }
+
+    /** Normal pause/resume uses the original pinned image by default. */
+    public InSAR4SMExecutionJob resume(UUID id, UUID replacementSession) {
+        return resume(id, replacementSession, false);
+    }
+
+    public InSAR4SMExecutionJob resume(UUID id, UUID replacementSession, boolean useLatestImage) {
+        return restart(id, replacementSession, false, useLatestImage);
+    }
+
+    /** A retry normally uses the current image, e.g. after a Python fix. */
+    public InSAR4SMExecutionJob retry(UUID id, UUID replacementSession) {
+        return retry(id, replacementSession, true);
+    }
+
+    public InSAR4SMExecutionJob retry(UUID id, UUID replacementSession, boolean useLatestImage) {
+        return restart(id, replacementSession, true, useLatestImage);
+    }
+
+    private InSAR4SMExecutionJob restart(UUID id, UUID replacementSession,
+                                         boolean retry, boolean useLatestImage) {
+        Objects.requireNonNull(id, "Job ID is required.");
         final UUID old;
         final UUID session;
         final String imageId;
         final String sensor;
-        synchronized(this) {
-            var job=get(id);
-            if (retainedJob != null && !retainedJob.equals(id)) throw new IllegalStateException("Another job retains a batch.");
-            requireResumable(id,job,requireReady());
-            old=sessions.get(id);
-            if (replacementSession != null && !replacementSession.equals(old)
-                    && job.status() != CREDENTIALS_REQUIRED
-                    && !(job.status() == INTERRUPTED && old == null))
-                throw new IllegalStateException("Credential replacement is not allowed in this state.");
-            session=replacementSession==null?old:replacementSession;
-            requireResumeSession(session,old);
-            imageId=job.imageId();
-            sensor=sensor(job.configuration());
-            authenticationPreflight=true;
+        final InSAR4SMExecutionJob snapshot;
+
+        synchronized (this) {
+            requireReady();
+            snapshot = get(id);
+            requireRestartable(snapshot, retry);
+            old = sessions.get(id);
+            session = replacementSession == null ? old : replacementSession;
+            requireResumeSession(session, old);
+            imageId = selectImage(snapshot, useLatestImage);
+            sensor = sensor(snapshot.configuration());
+            containers.resetStorageInterruption();
+            authenticationPreflight = true;
+            preflightJob = id;
         }
-        boolean ownsPreflight=true;
+
+        boolean ownsPreflight = true;
         try {
-            // Keep the old session and job status intact if verification fails.
-            authentication.verifyBeforeExecution(session,sensor,imageId);
-            synchronized(this) {
-                authenticationPreflight=false;
-                ownsPreflight=false;
-                ScientificPipeline p=requireReady();
-                if (retainedJob != null && !retainedJob.equals(id)) throw new IllegalStateException("Another job retains a batch.");
-                requireResumable(id,get(id),p);
-                if(!Objects.equals(old,sessions.get(id)))
-                    throw new IllegalStateException("Job authentication session changed.");
-                requireResumeSession(session,old);
-                if(!authentication.isVerifiedFor(session,sensor,imageId))
+            // No requeue, image change or acquisition until provider verification succeeds.
+            verifyBeforeExecution(session, sensor, imageId);
+            synchronized (this) {
+                authenticationPreflight = false;
+                preflightJob = null;
+                ownsPreflight = false;
+                ScientificPipeline pipeline = requireReady();
+                requireExecutionStorage();
+                var current = get(id);
+                requireRestartable(current, retry);
+                if (current.status() != snapshot.status()
+                        || !Objects.equals(current.imageId(), snapshot.imageId())
+                        || !Objects.equals(old, sessions.get(id))) {
+                    throw new IllegalStateException("Job changed during authentication. Please try again.");
+                }
+                requireResumeSession(session, old);
+                if (!authentication.isVerifiedFor(session, sensor, imageId)) {
                     throw new IllegalStateException("Credentials changed; authentication must be repeated.");
-                sessions.put(id,session);
-                if(old!=null && !old.equals(session)) authentication.closeSession(old);
-                launch(id,p);
+                }
+
+                prepareRestart(current, retry, imageId);
+                sessions.put(id, session);
+                if (old != null && !old.equals(session)) authentication.closeSession(old);
+
+                launch(id, pipeline);
                 return get(id);
             }
         } finally {
-            synchronized(this) { if(ownsPreflight) authenticationPreflight=false; }
+            synchronized (this) {
+                if (ownsPreflight) {
+                    authenticationPreflight = false;
+                    preflightJob = null;
+                }
+            }
         }
     }
 
+    /**
+     * Requeue only failed AOIs, and keep the selected immutable image ID in
+     * the existing management job row. Use the same management transaction
+     * manager as the execution repository; never touch the results database.
+     */
+    private void prepareRestart(InSAR4SMExecutionJob job, boolean retry, String imageId) {
+        managementTransaction.executeWithoutResult(transaction -> {
+            if (retry && repository.requeueFailedAois(job.id()) <= 0) {
+                throw new IllegalStateException("No failed AOIs were requeued.");
+            }
+
+            // The repository exposes requeueFailedAois but has no image-pin update.
+            // Keep this small, guarded write in the same management transaction.
+            String expectedStatus = retry ? QUEUED.name() : job.status().name();
+            int updated = managementDb.update("""
+                    UPDATE execution_jobs
+                    SET image_id=?,updated_at=now()
+                    WHERE id=? AND image_id=? AND status=?
+                    """, imageId, job.id(), job.imageId(), expectedStatus);
+            if (updated != 1) {
+                throw new IllegalStateException("Could not pin the image for this execution.");
+            }
+        });
+    }
+
     private void requireResumeSession(UUID session, UUID old) {
-        if(!Objects.equals(session,old)) requireSession(session);
-        else if(session==null || !authentication.sessionExists(session) || !authentication.hasCredentials(session))
-            throw new IllegalArgumentException("Credentials required.");
+        if (session == null || !Objects.equals(session, old)) {
+            requireSession(session);
+        } else if (!authentication.sessionExists(session) || !authentication.hasCredentials(session)) {
+            throw new IllegalArgumentException("An authentication session with credentials is required.");
+        }
     }
 
     public InSAR4SMExecutionJob cancel(UUID id) {
@@ -252,31 +438,113 @@ public class InSAR4SMExecutionService {
         synchronized (this) {
             var job = get(id);
             if (job.status().isTerminal()) return job;
+            if (id.equals(preflightJob)) {
+                throw new IllegalStateException("Authentication preflight is active for this job.");
+            }
+
             if (id.equals(activeJob)) {
-                repository.jobStatus(id,CANCEL_REQUESTED,"Cancellation requested");
+                repository.jobStatus(id, CANCEL_REQUESTED, "Cancellation requested");
                 pipeline = pipelineProvider.getIfAvailable();
             } else {
-                if (job.status()==INTERRUPTED) throw new IllegalStateException("Reconcile interrupted containers before cancellation.");
-                scheduling.finishJob(id);
+                if (repository.findRunningAoi(id).isPresent()) {
+                    throw new IllegalStateException("Reconcile interrupted AOI execution before cancellation.");
+                }
+                if (job.status() == INTERRUPTED || job.status() == CANCEL_REQUESTED) {
+                    requireNoScientificContainers();
+                }
+
+                // Cancellation is not consent to delete acquisition files.
+                // Keep the batch/checkpoint and the already committed results.
                 repository.cancelRemaining(id);
                 releaseJob(id);
                 closeSession(id);
             }
         }
-        // Docker stop can block; do not hold the lifecycle monitor.
+
+        // Container cancellation must not hold the lifecycle monitor.
         if (pipeline != null) pipeline.cancel(id);
         return get(id);
     }
 
-    private synchronized void launch(UUID id,ScientificPipeline p) {
-        repository.jobStatus(id,RUNNING,"Execution started"); activeJob=id; retainedJob=id;
-        try { worker.submit(()->run(id,p)); }
-        catch(RejectedExecutionException e) { activeJob=null; repository.jobStatus(id,INTERRUPTED,"Worker unavailable"); throw e; }
+    private synchronized void launch(UUID id, ScientificPipeline pipeline) {
+        repository.jobStatus(id, RUNNING, "Execution started");
+        activeJob = id;
+        retainedJob = id;
+        try {
+            worker.submit(() -> run(id, pipeline));
+        } catch (RejectedExecutionException exception) {
+            activeJob = null;
+            repository.jobStatus(id, INTERRUPTED, "Worker unavailable; data retained");
+            throw exception;
+        }
     }
-    private synchronized boolean cancelled(UUID id) { return shuttingDown || get(id).status()==CANCEL_REQUESTED || Thread.currentThread().isInterrupted(); }
-    private synchronized void closeSession(UUID id) { UUID s=sessions.remove(id); if(s!=null) authentication.closeSession(s); }
+
+    private synchronized boolean cancelled(UUID id) {
+        return shuttingDown || Thread.currentThread().isInterrupted()
+                || get(id).status() == CANCEL_REQUESTED;
+    }
+
+    /** Used between AOIs and during the scheduler's interval, not within a science run. */
+    private synchronized boolean stopBeforeNext(UUID id, AtomicReference<String> storageStop) {
+        if (cancelled(id) || get(id).status() == PAUSE_REQUESTED) return true;
+        var storage = storagePauseReason();
+        storage.ifPresent(storageStop::set);
+        return storage.isPresent();
+    }
+
+    private synchronized void closeSession(UUID id) {
+        UUID session = sessions.remove(id);
+        if (session != null) authentication.closeSession(session);
+    }
+
     private synchronized void releaseJob(UUID id) {
-        if (id.equals(retainedJob)) retainedJob=null;
+        if (id.equals(retainedJob)) retainedJob = null;
+    }
+
+    private static LocalDate jobTargetDate(InSAR4SMExecutionJob job) {
+        var config = job.configuration();
+        if (config.getTargetDateMode() == InSAR4SMExecutionConfiguration.TargetDateMode.CURRENT_DATE) {
+            // Keep one logical job date across midnight, retries and restarts.
+            return job.createdAt().atZone(EXECUTION_TIME_ZONE).toLocalDate();
+        }
+        return config.resolveTargetDate();
+    }
+
+    /**
+     * Must be called under the lifecycle monitor at an AOI boundary.
+     * Returning true means the worker must stop without beginning another AOI.
+     */
+    private boolean stopAtBoundary(UUID id, String schedulingStorageStop) {
+        if (shuttingDown) {
+            repository.jobStatus(id, INTERRUPTED, "Management stopping; data retained");
+            return true;
+        }
+        var status = get(id).status();
+        if (status == CANCEL_REQUESTED) {
+            cancelFinishedJob(id);
+            return true;
+        }
+        if (Thread.currentThread().isInterrupted()) {
+            repository.jobStatus(id, INTERRUPTED, "Worker interrupted; data retained");
+            return true;
+        }
+        var storage = Optional.ofNullable(schedulingStorageStop).or(this::storagePauseReason);
+        if (storage.isPresent()) {
+            pauseForStorage(id, storage.get());
+            return true;
+        }
+        if (status == PAUSE_REQUESTED) {
+            requireNoScientificContainers();
+            repository.jobStatus(id, PAUSED, "Paused between AOIs; data retained");
+            return true;
+        }
+        return false;
+    }
+
+    /** Hold the retained job reservation and its authentication session for Resume. */
+    private void pauseForStorage(UUID id, String reason) {
+        requireNoScientificContainers();
+        repository.jobStatus(id, PAUSED, reason + " Data retained; resume after freeing space.");
     }
 
     private void run(UUID id, ScientificPipeline pipeline) {
@@ -285,72 +553,126 @@ public class InSAR4SMExecutionService {
             InSAR4SMScientificPipeline scientific = (InSAR4SMScientificPipeline) pipeline;
             while (true) {
                 synchronized (this) {
-                    if (shuttingDown) { repository.jobStatus(id, INTERRUPTED, "Management stopping"); return; }
-                    if (get(id).status() == CANCEL_REQUESTED) { cancelFinishedJob(id); return; }
-                    if (get(id).status() == PAUSE_REQUESTED) { repository.jobStatus(id, PAUSED, "Paused between AOIs"); return; }
+                    if (stopAtBoundary(id, null)) return;
                 }
+
                 var job = get(id);
-                Optional<Selection> selected = scheduling.next(id, job.configuration().resolveTargetDate());
-                if (selected.isEmpty()) {
-                    synchronized (this) {
-                        if (shuttingDown) { repository.jobStatus(id, INTERRUPTED, "Management stopping"); return; }
-                        if (get(id).status() == CANCEL_REQUESTED) cancelFinishedJob(id);
-                        else finish(id);
+                // The callback also remembers a transient storage stop, even
+                // if space becomes available before next() returns.
+                var schedulingStorageStop = new AtomicReference<String>();
+                Optional<Selection> selected = scheduling.next(id, jobTargetDate(job),
+                        () -> stopBeforeNext(id, schedulingStorageStop));
+
+                // Status may have changed immediately after the scheduler selected an AOI.
+                // Leave an unused outstanding selection intact for resume.
+                synchronized (this) {
+                    if (stopAtBoundary(id, schedulingStorageStop.get())) return;
+                    if (selected.isEmpty()) {
+                        finish(id);
+                        return;
                     }
-                    return;
                 }
-                Selection selection = selected.get();
+
+                Selection selection = selected.orElseThrow();
                 final var aoi = selection.aoi();
                 current = aoi;
                 final LocalDate target = selection.batch().getTargetDate();
-                UUID session;
+                final UUID session;
                 synchronized (this) { session = sessions.get(id); }
-                PipelineOutcome outcome;
+
                 BatchExecution execution;
+                String preparationStorageStop = null;
                 try {
                     if (cancelled(id)) {
                         execution = new BatchExecution(PipelineOutcome.CANCELLED, selection.inputs());
-                    } else if (session == null || !authentication.hasCredentials(session)) {
+                    } else if (session == null || !authentication.sessionExists(session)
+                            || !authentication.hasCredentials(session)) {
                         execution = new BatchExecution(PipelineOutcome.CREDENTIALS_REQUIRED, selection.inputs());
                     } else {
+                        requireExecutionStorage();
                         repository.stage(id, aoi.aoiId(), RUNNING, Stage.AOI_PREPARATION, target, null);
                         store.prepare(aoi.aoiId());
                         if (cancelled(id)) throw new InterruptedException("Cancelled");
+                        requireExecutionStorage();
                         repository.stage(id, aoi.aoiId(), RUNNING, Stage.SOILGRIDS, target, null);
                         var entity = aois.findById(aoi.aoiId()).orElseThrow();
                         soilGrids.acquireData(entity);
-                        if (!store.refreshSoilGridsStatus(entity)) throw new IllegalStateException("SoilGrids validation failed.");
+                        if (!store.refreshSoilGridsStatus(entity)) {
+                            throw new IllegalStateException("SoilGrids validation failed.");
+                        }
                         if (cancelled(id)) throw new InterruptedException("Cancelled");
+                        requireExecutionStorage();
+
                         var context = new PipelineContext(id, aoi.aoiId(), aoi.aoiCode(), target,
-                                job.configuration(), job.imageId(), session, () -> cancelled(id),
+                                job.configuration(), job.imageId(), session,
+                                () -> cancelled(id),
                                 stage -> repository.stage(id, aoi.aoiId(), RUNNING, stage, target, null),
                                 progress -> publishProgress(id, aoi.aoiId(), progress));
                         execution = selection.seed()
                                 ? scientific.executeSeed(context, selection.batch(), selection.batchAoiFile())
                                 : scientific.executeLocal(context, selection.batch(), selection.inputs());
                     }
-                } catch (InterruptedException ex) {
+                } catch (StoragePauseException exception) {
+                    preparationStorageStop = exception.getMessage();
+                    execution = new BatchExecution(PipelineOutcome.FAILED, selection.inputs());
+                } catch (InterruptedException exception) {
                     if (!cancelled(id)) Thread.currentThread().interrupt();
                     execution = new BatchExecution(PipelineOutcome.CANCELLED, selection.inputs());
-                } catch (Exception ex) {
-                    execution = new BatchExecution(cancelled(id) ? PipelineOutcome.CANCELLED : PipelineOutcome.FAILED, selection.inputs());
+                } catch (Exception exception) {
+                    LOGGER.warn("AOI {} failed before pipeline outcome: {}", aoi.aoiCode(),
+                            exception.getClass().getSimpleName());
+                    execution = new BatchExecution(cancelled(id) ? PipelineOutcome.CANCELLED
+                            : PipelineOutcome.FAILED, selection.inputs());
                 }
-                outcome = Objects.requireNonNull(execution.outcome());
+
+                PipelineOutcome outcome = Objects.requireNonNull(execution.outcome());
                 synchronized (this) {
-                    if (outcome != PipelineOutcome.COMPLETED && cancelled(id)) outcome = PipelineOutcome.CANCELLED;
+                    // A committed result remains completed even if cancellation arrives after commit.
+                    if (outcome != PipelineOutcome.COMPLETED) {
+                        if (cancelled(id)) {
+                            outcome = PipelineOutcome.CANCELLED;
+                        } else {
+                            var storage = Optional.ofNullable(preparationStorageStop)
+                                    .or(this::storagePauseReason);
+                            if (storage.isPresent()) {
+                                // The AOI remains pending for the same batch, not failed
+                                // or user-cancelled. Preserve its latest stage and files.
+                                var latest = repository.findAoi(id, aoi.aoiId()).orElseThrow();
+                                repository.stage(id, aoi.aoiId(), INTERRUPTED, latest.stage(),
+                                        target, storage.get());
+                                // CANCELLED here is the scheduler's nonterminal
+                                // retained-selection contract, not the job/AOI status.
+                                scheduling.recordOutcome(selection, new BatchExecution(
+                                        PipelineOutcome.CANCELLED, execution.inputs()));
+                                pauseForStorage(id, storage.get());
+                                return;
+                            }
+                        }
+                    }
+                    BatchExecution finalExecution = new BatchExecution(outcome, execution.inputs());
+
+                    if (outcome == PipelineOutcome.COMPLETED
+                            && (!selection.batch().isProcessed(aoi.aoiId())
+                            || !selection.batch().isReady() || execution.inputs() == null)) {
+                        throw new IllegalStateException("Pipeline completion is not confirmed by the batch.");
+                    }
+
                     if (outcome == PipelineOutcome.CANCELLED) {
-                        scheduling.recordOutcome(selection, new BatchExecution(outcome, execution.inputs()));
+                        scheduling.recordOutcome(selection, finalExecution);
                         stopCurrent(id, aoi, target);
                         return;
                     }
                     if (outcome == PipelineOutcome.CREDENTIALS_REQUIRED) {
-                        repository.stage(id, aoi.aoiId(), CREDENTIALS_REQUIRED, Stage.AUTHENTICATION, target, "Updated credentials required");
-                        scheduling.recordOutcome(selection, execution);
-                        repository.jobStatus(id, CREDENTIALS_REQUIRED, "Updated credentials required");
+                        repository.stage(id, aoi.aoiId(), CREDENTIALS_REQUIRED,
+                                Stage.AUTHENTICATION, target, "Updated credentials required");
+                        scheduling.recordOutcome(selection, finalExecution);
+                        requireNoScientificContainers();
+                        repository.jobStatus(id, CREDENTIALS_REQUIRED, "Updated credentials required; data retained");
                         return;
                     }
                     if (scheduling.shouldDefer(selection, outcome)) {
-                        repository.stage(id, aoi.aoiId(), QUEUED, Stage.QUEUED, target, "Deferred to a later batch");
+                        repository.stage(id, aoi.aoiId(), QUEUED, Stage.QUEUED, target,
+                                "Deferred to a later batch");
                     } else {
                         InSAR4SMExecutionStatus result = switch (outcome) {
                             case COMPLETED -> COMPLETED;
@@ -360,20 +682,49 @@ public class InSAR4SMExecutionService {
                         };
                         repository.stage(id, aoi.aoiId(), result, Stage.FINISHED, target, result.name());
                     }
-                    scheduling.recordOutcome(selection, execution);
+
+                    scheduling.recordOutcome(selection, finalExecution);
+
+                    if (outcome == PipelineOutcome.FAILED) {
+                        // Do not call finishJob or open a replacement batch.
+                        // Retry requeues this failed AOI within the retained batch.
+                        failRetainedJob(id, "AOI failed; batch retained for retry");
+                        return;
+                    }
+                    requireNoScientificContainers();
                 }
                 current = null;
             }
-        } catch (Exception ex) {
+        } catch (RetainedBatchException exception) {
+            // A retained batch is a deliberate scheduling stop, not successful job completion.
+            synchronized (this) {
+                if (get(id).failedAois() > 0) {
+                    failRetainedJob(id, exception.getMessage());
+                } else {
+                    repository.jobStatus(id, INTERRUPTED,
+                            "Retained batch requires reconciliation before remaining AOIs can run");
+                }
+            }
+        } catch (Exception exception) {
+            // If checkpointing itself failed, cannot promise a clean pause.
+            // Keep the batch and report interruption; resume must validate it.
+            var storage = storagePauseReason();
+            String reason = storage.orElse("Worker interrupted by internal error");
             if (current != null) {
                 var latest = repository.findAoi(id, current.aoiId()).orElse(null);
                 if (latest != null && !latest.status().isTerminal()) {
-                    repository.stage(id, latest.aoiId(), INTERRUPTED, latest.stage(), latest.targetDate(), "Worker interrupted by internal error");
+                    repository.stage(id, latest.aoiId(), INTERRUPTED, latest.stage(),
+                            latest.targetDate(), reason);
                 }
             }
-            repository.jobStatus(id, INTERRUPTED, "Worker failed: " + ex.getClass().getSimpleName());
+            LOGGER.warn("Execution job {} stopped: {}", id, exception.getClass().getSimpleName());
+            repository.jobStatus(id, INTERRUPTED, storage.isPresent()
+                    ? reason + " Data retained; resume after freeing space."
+                    : "Worker interrupted; data retained (" + exception.getClass().getSimpleName() + ")");
         } finally {
-            synchronized (this) { if (id.equals(activeJob)) activeJob = null; }
+            synchronized (this) {
+                if (id.equals(activeJob)) activeJob = null;
+            }
         }
     }
 
@@ -382,37 +733,76 @@ public class InSAR4SMExecutionService {
         var latest = repository.findAoi(id, aoi.aoiId()).orElseThrow();
         if (!latest.status().isTerminal()) {
             repository.stage(id, aoi.aoiId(), interrupted ? INTERRUPTED : CANCELLED,
-                    interrupted ? latest.stage() : Stage.FINISHED, target, interrupted ? "Interrupted" : "Cancelled");
+                    interrupted ? latest.stage() : Stage.FINISHED, target,
+                    interrupted ? "Interrupted; data retained" : "Cancelled; data retained");
         }
-        if (interrupted) repository.jobStatus(id, INTERRUPTED, "Interrupted");
-        else cancelFinishedJob(id);
+        if (interrupted) {
+            repository.jobStatus(id, INTERRUPTED, "Interrupted; data retained");
+        } else {
+            cancelFinishedJob(id);
+        }
     }
 
     private synchronized void cancelFinishedJob(UUID id) {
-        scheduling.finishJob(id);
+        requireNoScientificContainers();
+        // User cancellation changes execution status only. Batch deletion belongs
+        // to an explicitly confirmed management action, not the cancel operation.
         repository.cancelRemaining(id);
         releaseJob(id);
         closeSession(id);
     }
 
-    private synchronized void finish(UUID id) {
-        scheduling.finishJob(id);
+    private synchronized void failRetainedJob(UUID id, String message) {
         var job = get(id);
-        var result = job.completedAois() == job.totalAois() ? COMPLETED
+        repository.jobStatus(id, job.completedAois() > 0 ? PARTIALLY_COMPLETED : FAILED, message);
+        // Release the worker reservation, not the batch or its files.
+        releaseJob(id);
+        closeSession(id);
+    }
+
+    private synchronized void finish(UUID id) {
+        requireNoScientificContainers();
+        if (repository.next(id).isPresent() || repository.findRunningAoi(id).isPresent()) {
+            throw new IllegalStateException("Job still contains unfinished AOIs.");
+        }
+        var job = get(id);
+        if (job.processedAois() != job.totalAois()) {
+            throw new IllegalStateException("Job AOI status requires reconciliation.");
+        }
+
+        // The scheduler has exhausted eligible work and may close only a
+        // confirmed successful batch. An insufficient seed remains retained.
+        scheduling.finishJob(id);
+        InSAR4SMExecutionStatus result = job.completedAois() == job.totalAois() ? COMPLETED
                 : job.completedAois() > 0 ? PARTIALLY_COMPLETED
                 : job.insufficientAois() == job.totalAois() ? INSUFFICIENT_DATA : FAILED;
         repository.jobStatus(id, result, result.name());
         releaseJob(id);
         closeSession(id);
     }
-    @PreDestroy public void shutdown() {
-        UUID id; synchronized(this) { shuttingDown=true; id=activeJob; }
+
+    @PreDestroy
+    public void shutdown() {
+        UUID id;
+        synchronized (this) {
+            shuttingDown = true;
+            id = activeJob;
+        }
         try {
-            if(id!=null) { ScientificPipeline p=pipelineProvider.getIfAvailable(); if(p!=null) p.cancel(id); }
+            if (id != null) {
+                ScientificPipeline pipeline = pipelineProvider.getIfAvailable();
+                if (pipeline != null) pipeline.cancel(id);
+            }
         } finally {
             worker.shutdownNow();
         }
-        try { worker.awaitTermination(65,TimeUnit.SECONDS); } catch(InterruptedException e) { Thread.currentThread().interrupt(); }
-        synchronized(this) { for(UUID job:List.copyOf(sessions.keySet())) closeSession(job); }
+        try {
+            worker.awaitTermination(65, TimeUnit.SECONDS);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+        }
+        synchronized (this) {
+            for (UUID job : List.copyOf(sessions.keySet())) closeSession(job);
+        }
     }
 }

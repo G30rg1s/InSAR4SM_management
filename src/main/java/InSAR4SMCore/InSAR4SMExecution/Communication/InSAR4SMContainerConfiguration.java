@@ -1,5 +1,6 @@
 package InSAR4SMCore.InSAR4SMExecution.Communication;
 
+import InSAR4SMCore.InSAR4SMStorage.InSAR4SMStorageConfiguration;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -33,8 +34,11 @@ public class InSAR4SMContainerConfiguration {
     @Value("${insar4sm.execution.remove-container-after-completion:true}")
     private boolean removeContainerAfterCompletion;
 
-    @Value("${insar4sm.execution.management-data-directory:/app/data}")
-    private String managementDataDirectory;
+    private final String managementDataDirectory;
+
+    public InSAR4SMContainerConfiguration(InSAR4SMStorageConfiguration storageConfiguration) {
+        this.managementDataDirectory = storageConfiguration.getStorageRoot().toString();
+    }
 
     private static final String SUPPORTED_SENSOR = "NISAR";
 

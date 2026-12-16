@@ -1,32 +1,134 @@
-<section xmlns:th="http://www.thymeleaf.org" th:fragment="content" class="panel" id="execution" hidden>
-  <div class="section-title"><div><h2>Scientific execution</h2><p>Process NISAR soil moisture results using reusable acquisition batches. AOIs are processed individually and validated results are saved permanently.</p></div><button id="exec-refresh" class="secondary" type="button">Refresh</button></div>
-  <article class="card"><h2>Execution readiness</h2><p id="exec-readiness" role="status">Checking…</p></article>
+<section xmlns:th="http://www.thymeleaf.org" th:fragment="content"
+         class="panel" id="execution" hidden>
+  <div class="section-title">
+    <div>
+      <h2>Scientific execution</h2>
+      <p>Process selected AOIs using NISAR. Compatible acquisition batches are reused, and validated daily results are saved permanently.</p>
+    </div>
+    <button id="exec-refresh" class="secondary" type="button">Refresh</button>
+  </div>
+
   <article class="card">
-    <h2>01 / Geographic selection</h2>
-    <div class="toolbar"><label>Execution scope<select id="exec-scope"><option value="SELECTED_AOIS">Selected AOIs</option><option value="TOTAL_EUROPE">Total Europe</option></select></label><button id="exec-map-open" class="secondary" type="button" aria-controls="exec-map-host" aria-expanded="false">Select areas on map</button><strong id="exec-selection">0 selected AOIs</strong></div>
-    <p class="small muted">Select AOIs manually on the map, by country or by administrative area, or choose Total Europe. AOI and SoilGrids preparation is automatic. The scheduler determines execution order based on available batch coverage.</p>
+    <h2>Execution readiness</h2>
+    <p id="exec-readiness" role="status">Checking…</p>
+  </article>
+
+  <article class="card">
+    <h2>Geographic selection</h2>
+    <div class="toolbar">
+      <label>AOI code
+        <input id="exec-aoi-code" type="text" placeholder="AOI-432-1348"
+               maxlength="50" autocomplete="off" disabled>
+      </label>
+      <button id="exec-aoi-add" class="primary" type="button" disabled>Add AOI</button>
+      <button id="exec-map-open" class="secondary" type="button"
+              aria-controls="exec-map-host" aria-expanded="false" disabled>Select areas on map</button>
+      <button id="exec-clear-selection" class="secondary" type="button" disabled>Clear selection</button>
+      <strong id="exec-selection">0 selected AOIs</strong>
+    </div>
+    <p class="small muted">Add individual AOIs by code or select them on the map. Only selected AOIs are executed. AOI and SoilGrids preparation is automatic.</p>
+    <p id="exec-aoi-message" class="small" role="status"></p>
     <div id="exec-map-host" hidden></div>
   </article>
-  <article class="card"><h2>02 / Execution configuration</h2>
-    <div class="toolbar"><div class="exec-mission-label"><span class="small muted">Satellite mission</span><strong>NISAR (HH)</strong><input id="exec-mission" type="hidden" value="NISAR"></div>
-      <label>Target date mode<select id="exec-date-mode"><option value="CURRENT_DATE">Current date per AOI</option><option value="FIXED_DATE">Fixed date</option></select></label>
-      <label>Fixed date<input id="exec-date" type="date" disabled></label>
-      <label>Minimum dry acquisitions<select id="exec-min"><option>3</option><option>4</option><option>5</option></select></label></div>
-    <p class="small muted">Historical search expands when needed. All eligible dry acquisitions are retained; the minimum is not a maximum. Fully covered AOIs can reuse the active batch without new scientific downloads.</p>
+
+  <article class="card">
+    <h2>Execution configuration</h2>
+    <div class="toolbar">
+      <div class="exec-mission-label">
+        <span class="small muted">Satellite mission</span>
+        <strong>NISAR (HH)</strong>
+        <input id="exec-mission" type="hidden" value="NISAR">
+      </div>
+      <label>Target date mode
+        <select id="exec-date-mode">
+          <option value="CURRENT_DATE">Current date per AOI</option>
+          <option value="FIXED_DATE">Fixed date</option>
+        </select>
+      </label>
+      <label>Fixed date
+        <input id="exec-date" type="date" disabled>
+      </label>
+      <label>Minimum dry acquisitions
+        <select id="exec-min">
+          <option selected>2</option><option>3</option><option>4</option><option>5</option>
+        </select>
+      </label>
+    </div>
+    <p class="small muted">Historical search expands when needed. The minimum is not a maximum. Fully covered AOIs can reuse compatible acquisition data.</p>
   </article>
-  <article class="card"><h2>03 / Provider authentication</h2>
-    <form id="exec-form" autocomplete="off"><div class="toolbar">
-      <label>NASA Earthdata username<input id="exec-user" autocomplete="off" required></label>
-      <label>NASA Earthdata password<input id="exec-password" type="password" autocomplete="new-password" required></label>
-      <label>Copernicus CDS API token<input id="exec-token" type="password" autocomplete="off" required></label>
-    </div><p class="small muted">NASA Earthdata and Copernicus CDS credentials are verified before execution starts. Credentials are sent to the management API, not saved in browser storage. Re-enter them when requested.</p>
-      <div class="toolbar"><button id="exec-start" class="primary" type="submit" disabled>Start execution</button><button id="exec-replace" class="secondary" type="button" hidden disabled>Update credentials &amp; resume</button></div></form>
-    <p id="exec-auth" role="status" class="small muted"></p><p id="exec-message" role="status"></p>
+
+  <article class="card">
+    <h2>Provider authentication</h2>
+    <form id="exec-form" autocomplete="off">
+      <div class="toolbar">
+        <label>NASA Earthdata username
+          <input id="exec-user" autocomplete="off" required>
+        </label>
+        <label>NASA Earthdata password
+          <input id="exec-password" type="password" autocomplete="new-password" required>
+        </label>
+        <label>Copernicus CDS API token
+          <input id="exec-token" type="password" autocomplete="off" required>
+        </label>
+      </div>
+      <p class="small muted">The execution service verifies provider credentials before processing. Credentials are not stored in browser storage. Re-enter them when required for resume or retry.</p>
+      <div class="toolbar">
+        <button id="exec-start" class="primary" type="submit" disabled>Start execution</button>
+        <button id="exec-replace" class="secondary" type="button" hidden disabled>Update credentials &amp; resume</button>
+      </div>
+    </form>
+    <p id="exec-auth" role="status" class="small muted"></p>
+    <p id="exec-message" role="status"></p>
   </article>
-  <article class="card"><h2>04 / Execution jobs</h2><div class="toolbar"><label>Job<select id="exec-jobs"><option value="">No jobs loaded</option></select></label><button id="exec-pause" class="secondary" type="button" disabled>Pause after current AOI</button><button id="exec-resume" class="secondary" type="button" disabled>Resume</button><button id="exec-cancel" class="secondary" type="button" disabled>Cancel</button></div>
-    <p id="exec-job-status" role="status">No job selected.</p><p id="exec-running-aoi" class="small muted" role="status"></p><progress id="exec-job-meter" max="100" aria-label="Overall AOI execution progress"></progress><p id="exec-job-counts" class="small muted"></p>
-    <div class="table-wrap"><table><thead><tr><th>AOI</th><th>Status</th><th>Stage</th><th>Target date</th><th>Details</th></tr></thead><tbody id="exec-aois"></tbody></table></div>
-    <div class="pagination"><button id="exec-prev" class="secondary" type="button" disabled>Previous</button><span id="exec-page">Page 1</span><button id="exec-next" class="secondary" type="button" disabled>Next</button></div>
+
+  <article class="card">
+    <h2>Execution jobs</h2>
+    <div class="toolbar">
+      <label>Job
+        <select id="exec-jobs"><option value="">No jobs loaded</option></select>
+      </label>
+      <label>Image for resume or retry
+        <select id="exec-restart-image" disabled>
+          <option value="default">Default (resume original, retry current)</option>
+          <option value="pinned">Original pinned image</option>
+          <option value="latest">Current Python image</option>
+        </select>
+      </label>
+    </div>
+    <div class="toolbar">
+      <button id="exec-pause" class="secondary" type="button" disabled>Pause after current AOI</button>
+      <button id="exec-resume" class="secondary" type="button" disabled>Resume</button>
+      <button id="exec-retry" class="secondary" type="button" disabled>Retry failed AOIs</button>
+      <button id="exec-cancel" class="secondary" type="button" disabled>Cancel</button>
+    </div>
+    <p class="small muted">Retry requires provider credentials. Resume keeps the original image by default; retry normally uses the current image. Compatible retained files can be reused.</p>
+    <p id="exec-job-status" role="status">No job selected.</p>
+    <p id="exec-running-aoi" class="small muted" role="status"></p>
+    <progress id="exec-job-meter" max="100" aria-label="Overall AOI execution progress"></progress>
+    <p id="exec-job-counts" class="small muted"></p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>AOI</th><th>Status</th><th>Stage</th><th>Target date</th><th>Details</th></tr></thead>
+        <tbody id="exec-aois"></tbody>
+      </table>
+    </div>
+    <div class="pagination">
+      <button id="exec-prev" class="secondary" type="button" disabled>Previous</button>
+      <span id="exec-page">Page 1</span>
+      <button id="exec-next" class="secondary" type="button" disabled>Next</button>
+    </div>
   </article>
-  <article class="card"><h2>05 / AOI progress</h2><p id="exec-progress-title">Select an AOI to inspect its progress.</p><progress id="exec-progress-meter" max="100" aria-label="Measured stage progress"></progress><p id="exec-progress-text" class="small muted">No measured progress.</p><div class="table-wrap"><table><thead><tr><th>Time</th><th>Stage</th><th>Status</th><th>Message</th></tr></thead><tbody id="exec-history"></tbody></table></div></article>
+
+  <article class="card">
+    <h2>AOI progress</h2>
+    <p id="exec-progress-title">Select an AOI to inspect its progress.</p>
+    <progress id="exec-progress-meter" max="100" aria-label="Measured stage progress"></progress>
+    <p id="exec-progress-text" class="small muted">No measured progress.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Time</th><th>Stage</th><th>Status</th><th>Message</th></tr></thead>
+        <tbody id="exec-history"></tbody>
+      </table>
+    </div>
+  </article>
 </section>

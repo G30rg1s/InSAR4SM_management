@@ -4,12 +4,12 @@ import InSAR4SMCore.InSAR4SMDataAcquisition.AOI.AOIEntity;
 import InSAR4SMCore.InSAR4SMDataAcquisition.SoilGrids.SoilGridsDataService;
 import InSAR4SMCore.InSAR4SMProgress.Visualization.ProgressService;
 import InSAR4SMCore.InSAR4SMProgress.Visualization.ProgressSnapshot;
+import InSAR4SMCore.InSAR4SMStorage.InSAR4SMStorageService;
 
 import lombok.extern.slf4j.Slf4j;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.beans.factory.annotation.Value;
 
 import java.nio.file.*;
 import java.nio.charset.StandardCharsets;
@@ -29,7 +29,9 @@ public class DashboardStore {
             "aoi-download-all";
 
     private final JdbcTemplate db;
+    private final Path storageRoot;
     private final Path workspace;
+    private final InSAR4SMStorageService storageService;
 
     private final ProgressService progressService;
     private final SoilGridsDataService soilGridsDataService;
@@ -67,17 +69,20 @@ public class DashboardStore {
             JdbcTemplate db,
             ProgressService progressService,
             SoilGridsDataService soilGridsDataService,
-            @Value("${insar4sm.dashboard.workspace:data/aois}")
-            String workspace
+            InSAR4SMStorageService storageService
     ) {
 
         this.db = db;
         this.progressService = progressService;
         this.soilGridsDataService = soilGridsDataService;
+        this.storageService = Objects.requireNonNull(storageService);
 
-        this.workspace = Path.of(workspace)
+        // Always use the selected shared storage root. This is the same
+        // directory exposed to the scientific container as /data/aois.
+        this.storageRoot = storageService.getStorageRoot()
                 .toAbsolutePath()
                 .normalize();
+        this.workspace = storageRoot.resolve("aois");
     }
 
     private synchronized void ensureSchema() {
@@ -161,10 +166,14 @@ public class DashboardStore {
         ensureSchema();
 
         String normalizedFilter =
-                filter == null ? "" : filter;
+                filter == null ? "" : filter.trim().toLowerCase(Locale.ROOT);
 
         String normalizedSearch =
-                search == null ? "" : search;
+                search == null ? "" : search.trim();
+
+        if (normalizedSearch.length() > 100) {
+            throw new IllegalArgumentException("Invalid AOI search length.");
+        }
 
         int normalizedPage =
                 Math.max(0, page);
@@ -242,6 +251,57 @@ public class DashboardStore {
                 normalizedSearch,
                 (long) normalizedPage * 50
         );
+    }
+
+    // --------------------------------------------------
+    // Exact AOI code search for Individual execution
+    // --------------------------------------------------
+
+    /**
+     * Resolve the complete AOI code independently of the visible map,
+     * inventory page or preparation status. Coordinates and bounds are
+     * returned in WGS84 for direct map navigation.
+     */
+    public Optional<Map<String, Object>> findAoiByCode(String code) {
+
+        if (code == null) {
+            throw new IllegalArgumentException("AOI code is required.");
+        }
+
+        String normalized = code.trim().toUpperCase(Locale.ROOT);
+        if (!validAoiCode(normalized)) {
+            throw new IllegalArgumentException("Invalid AOI code. Example: AOI-432-1348.");
+        }
+
+        ensureSchema();
+
+        return db.queryForList("""
+                SELECT
+                    a.id,
+                    a.code,
+                    a.land_percentage,
+                    ST_X(ST_Transform(ST_Centroid(a.geometry), 4326)) AS lon,
+                    ST_Y(ST_Transform(ST_Centroid(a.geometry), 4326)) AS lat,
+                    ST_XMin(Box2D(g.wgs84)) AS west,
+                    ST_YMin(Box2D(g.wgs84)) AS south,
+                    ST_XMax(Box2D(g.wgs84)) AS east,
+                    ST_YMax(Box2D(g.wgs84)) AS north,
+                    ST_AsGeoJSON(g.wgs84, 9) AS geometry_geojson,
+                    (e.aoi_id IS NOT NULL) AS prepared,
+                    (s.aoi_id IS NOT NULL) AS soilgrids_downloaded
+                FROM aois a
+                CROSS JOIN LATERAL (
+                    SELECT ST_Transform(a.geometry, 4326) AS wgs84
+                ) g
+                LEFT JOIN aoi_exports e ON e.aoi_id = a.id
+                LEFT JOIN soilgrids_downloads s ON s.aoi_id = a.id
+                WHERE a.code = ?
+                """, normalized).stream().findFirst();
+    }
+
+    private static boolean validAoiCode(String code) {
+        return code != null && code.length() <= 50
+                && code.matches("AOI--?\\d+--?\\d+");
     }
 
     // --------------------------------------------------
@@ -494,9 +554,14 @@ public class DashboardStore {
             long id
     ) throws IOException {
 
-        ensureSchema();
+        if (id <= 0) {
+            throw new IllegalArgumentException("Invalid AOI identifier.");
+        }
 
-        Map<String, Object> row = db.queryForMap("""
+        ensureSchema();
+        verifyStorageRoot();
+
+        List<Map<String, Object>> rows = db.queryForList("""
                 SELECT
 
                     code,
@@ -537,6 +602,9 @@ public class DashboardStore {
                 id
         );
 
+        Map<String, Object> row = rows.stream().findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Unknown AOI identifier."));
+
         String code =
                 (String) row.get("code");
 
@@ -549,7 +617,12 @@ public class DashboardStore {
         Path file =
                 directory.resolve("aoi.geojson");
 
+        verifyNoSymbolicPath(directory);
         Files.createDirectories(directory);
+        verifyNoSymbolicPath(file);
+        if (!directory.toRealPath().startsWith(storageRoot.toRealPath())) {
+            throw new IOException("AOI directory escapes shared storage.");
+        }
 
         // Skip an existing correct GeoJSON.
 
@@ -573,6 +646,10 @@ public class DashboardStore {
                 """,
                 id
         );
+
+        // The recommended free space is advisory. Only the actual bytes
+        // needed for this GeoJSON write are required here.
+        storageService.requireAvailableSpace(content.getBytes(StandardCharsets.UTF_8).length);
 
         Path temporaryFile = Files.createTempFile(
                 directory,
@@ -617,7 +694,7 @@ public class DashboardStore {
 
         try {
 
-            return Files.isRegularFile(file)
+            return Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
                     && Files.readString(
                     file,
                     StandardCharsets.UTF_8
@@ -660,7 +737,7 @@ public class DashboardStore {
         Set<Long> uniqueIds =
                 new LinkedHashSet<>(ids);
 
-        if (uniqueIds.contains(null)) {
+        if (uniqueIds.stream().anyMatch(id -> id == null || id <= 0)) {
 
             throw new IllegalArgumentException(
                     "Invalid AOI identifier."
@@ -1091,10 +1168,7 @@ public class DashboardStore {
             String code
     ) {
 
-        if (code == null
-                || !code.matches(
-                "AOI--?\\d+--?\\d+"
-        )) {
+        if (!validAoiCode(code)) {
 
             throw new IllegalArgumentException(
                     "Invalid AOI code."
@@ -1120,6 +1194,30 @@ public class DashboardStore {
 
         return getAOIDirectory(code)
                 .resolve("aoi.geojson");
+    }
+
+    private void verifyStorageRoot() throws IOException {
+        // Do not create a replacement storage root if the configured mount
+        // is missing or inaccessible.
+        storageService.getStorageSnapshot();
+        if (!Files.isDirectory(storageRoot, LinkOption.NOFOLLOW_LINKS)
+                || !storageRoot.toRealPath().equals(storageRoot)) {
+            throw new IOException("The configured shared storage root is not a real directory.");
+        }
+    }
+
+    private void verifyNoSymbolicPath(Path path) throws IOException {
+        if (!path.isAbsolute() || !path.equals(path.normalize())
+                || !path.startsWith(workspace)) {
+            throw new IOException("Invalid AOI storage path.");
+        }
+        Path current = storageRoot;
+        for (Path component : storageRoot.relativize(path)) {
+            current = current.resolve(component);
+            if (Files.isSymbolicLink(current)) {
+                throw new IOException("Symbolic AOI storage paths are forbidden.");
+            }
+        }
     }
 
     private void moveFile(

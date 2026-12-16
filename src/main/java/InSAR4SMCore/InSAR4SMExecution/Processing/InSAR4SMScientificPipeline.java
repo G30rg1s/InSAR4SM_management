@@ -37,6 +37,7 @@ public class InSAR4SMScientificPipeline implements ScientificPipeline {
     private final DatasetInventoryService inventory;
     private final InSAR4SMProcessingService processing;
     private final InSAR4SMResultService results;
+    private final InSAR4SMDataCleanupService cleanup;
     private final InSAR4SMPythonEventParser events;
     private final int initialDays;
     private final int extensionDays;
@@ -58,7 +59,7 @@ public class InSAR4SMScientificPipeline implements ScientificPipeline {
             InSAR4SMDataBatchService batches, DryAcquisitionSearchService drySearch,
             DatasetInventoryService inventory,
             InSAR4SMProcessingService processing, InSAR4SMResultService results,
-            InSAR4SMPythonEventParser events,
+            InSAR4SMDataCleanupService cleanup, InSAR4SMPythonEventParser events,
             @Value("${insar4sm.execution.initial-search-days:90}") int initialDays,
             @Value("${insar4sm.execution.historical-extension-days:90}") int extensionDays,
             @Value("${insar4sm.execution.sar-margin-meters:125}") int marginMeters,
@@ -71,6 +72,7 @@ public class InSAR4SMScientificPipeline implements ScientificPipeline {
         this.inventory = inventory;
         this.processing = processing;
         this.results = results;
+        this.cleanup = Objects.requireNonNull(cleanup);
         this.events = events;
         this.initialDays = initialDays;
         this.extensionDays = extensionDays;
@@ -175,7 +177,7 @@ public class InSAR4SMScientificPipeline implements ScientificPipeline {
         Instant end = target.atTime(23, 59, 59).toInstant(ZoneOffset.UTC);
         Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
         final Instant searchEnd = end.isAfter(now) ? now : end;
-        LocalDate initial = target.minusDays(initialDays - 1L);
+        LocalDate initial = target.minusDays(90);
         if (initial.isBefore(nisarFloor)) initial = nisarFloor;
         if (!seed) {
             if (!batch.isReady() || !batch.getBatchId().equals(run.inputs.batchId()))
@@ -191,12 +193,12 @@ public class InSAR4SMScientificPipeline implements ScientificPipeline {
             }
         }
         LocalDate floor = seed ? nisarFloor : initial;
+        // A reused batch must be assessed over its actual acquisition window.
         String aoi = c.aoiCode();
         UUID batchId = batch.getBatchId();
         String soilDirectory = configuration.getSoilGridsDirectory() + "/" + aoi;
         String executionId = newId();
-        DryAcquisitionSearchResult search = drySearch.execute(
-                executionId, aoi, SatelliteMission.NISAR, target, minimum, initial, floor, extensionDays,
+        DryAcquisitionEvaluator evaluator =
                 (id, code, mission, window, required, cancelled) -> {
                     try {
                         checkCancelled(c, run);
@@ -251,22 +253,89 @@ public class InSAR4SMScientificPipeline implements ScientificPipeline {
                         }
                         throw ex;
                     }
-                }, () -> isCancelled(c, run), attempt -> {});
+                };
+        DryAcquisitionSearchResult search;
+        if (seed) {
+            search = drySearch.execute(executionId, aoi, SatelliteMission.NISAR, target,
+                    minimum, initial, floor, extensionDays, evaluator,
+                    () -> isCancelled(c, run), attempt -> {});
+        } else {
+            SearchWindow window = new SearchWindow(initial, target);
+            Instant started = Instant.now();
+            SearchAssessment assessment;
+            try {
+                assessment = evaluator.evaluate(executionId, aoi, SatelliteMission.NISAR,
+                        window, minimum, () -> isCancelled(c, run));
+            } catch (Exception ex) {
+                if (run.blockedOutcome != null) return run.blockedOutcome;
+                throw ex;
+            }
+            Instant completed = Instant.now();
+            boolean sufficient = drySearch.hasEnoughDryAcquisitions(assessment.tracks(), minimum);
+            search = new DryAcquisitionSearchResult(executionId, aoi, SatelliteMission.NISAR,
+                    target, minimum, sufficient ? SearchStatus.COMPLETED : SearchStatus.INSUFFICIENT_DATA,
+                    window, started, completed, List.of(new SearchAttempt(1, window, started,
+                    completed, assessment.tracks(), true)), assessment.tracks(), null);
+        }
         if (run.blockedOutcome != null) return run.blockedOutcome;
         if (search.isCancelled() || isCancelled(c, run)) return PipelineOutcome.CANCELLED;
         if (search.isInsufficientData()) return PipelineOutcome.INSUFFICIENT_DATA;
         if (!search.isSuccessful()) return PipelineOutcome.FAILED;
-        report(c, run, Stage.PROCESSING);
-        var processed = invoke(c, run, executionId, id -> processing.executeWithManifest(
-                id, search, batchId, c.imageId(), progress(c, "process")));
-        requireSuccess(c, run, processed.containerResult(), "process", null);
-        report(c, run, Stage.VALIDATION);
-        InSAR4SMProcessingResult validated = toProcessingResult(c, processed);
-        report(c, run, Stage.RESULTS);
-        var persisted = results.persist(c, validated);
-        if (persisted.isEmpty()) throw new IOException("No results persisted.");
-        batch.markProcessed(c.aoiId());
-        return PipelineOutcome.COMPLETED;
+        List<TrackAssessment> ranked = search.getEligibleTracks().stream()
+                .sorted(Comparator.comparingInt(TrackAssessment::getDryAcquisitionCount).reversed()
+                        .thenComparing(Comparator.comparingInt(TrackAssessment::getTotalAcquisitionCount).reversed())
+                        .thenComparing(TrackAssessment::trackId))
+                .toList();
+        for (TrackAssessment track : ranked) {
+            checkCancelled(c, run);
+            DryAcquisitionSearchResult selected = new DryAcquisitionSearchResult(
+                    search.executionId(), search.aoiCode(), search.satelliteMission(),
+                    search.targetDate(), search.minimumDryAcquisitions(), search.status(),
+                    search.finalSearchWindow(), search.startedAt(), search.completedAt(),
+                    search.attempts(), List.of(track), search.errorMessage());
+            report(c, run, Stage.PROCESSING);
+            var processed = invoke(c, run, executionId, id -> processing.executeWithManifest(
+                    id, selected, batchId, c.imageId(), progress(c, "process")));
+            var outcome = processed.containerResult();
+            if (isCancelled(c, run) || outcome.isCancelled()) return PipelineOutcome.CANCELLED;
+            if (!outcome.isSuccessful()) {
+                if (outcome.isNoData() || events.findTerminalEvent(outcome.getStandardOutput(), "process")
+                        .filter(PythonEvent::isInsufficientData).isPresent()) {
+                    LOGGER.info("Track {} has insufficient processing data; trying next eligible track.", track.trackId());
+                    continue;
+                }
+                requireSuccess(c, run, outcome, "process", null);
+            }
+            report(c, run, Stage.VALIDATION);
+            InSAR4SMProcessingResult validated = toProcessingResult(c, processed);
+            report(c, run, Stage.RESULTS);
+            // Never fall back after persistence begins: commit may already have succeeded.
+            var persisted = results.persist(c, validated);
+            if (persisted.isEmpty()
+                    || persisted.stream().noneMatch(result -> result.hasValidSoilMoistureValues())) {
+                // Older pinned Python images may still export empty observations.
+                // Do not mark the AOI processed or authorize deletion in that case.
+                throw new IOException("No valid daily soil moisture contributions persisted.");
+            }
+            batch.markProcessed(c.aoiId());
+
+            // The results repository has returned from its aggregate/ledger
+            // transaction. Delete only this committed attempt's output tree,
+            // not the reusable SAR/ERA5/DEM inputs or any other AOI's files.
+            // The scheduler remains responsible for batch-level cleanup.
+            try {
+                cleanup.cleanupCommittedResult(batch, validated);
+            } catch (RuntimeException exception) {
+                // A cleanup problem must never turn a committed contribution
+                // into a failed scientific run or trigger a different track.
+                // Keep remaining files for inspection; the database is final.
+                LOGGER.warn("Committed result cleanup did not complete for job {}, AOI {}, attempt {}: {}",
+                        c.jobId(), c.aoiCode(), validated.getProcessingAttemptId(),
+                        exception.getClass().getSimpleName());
+            }
+            return PipelineOutcome.COMPLETED;
+        }
+        return PipelineOutcome.INSUFFICIENT_DATA;
     }
 
     private Consumer<String> batchProgress(PipelineContext c, ActiveRun run) {

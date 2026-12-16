@@ -38,7 +38,7 @@ public class InSAR4SMExecutionRepository {
                     date_mode text NOT NULL,
                     fixed_date date,
                     minimum_dry integer NOT NULL
-                        CHECK(minimum_dry BETWEEN 3 AND 5),
+                        CHECK(minimum_dry BETWEEN 2 AND 5),
                     image_id text NOT NULL,
                     status text NOT NULL,
                     created_at timestamptz NOT NULL,
@@ -47,6 +47,13 @@ public class InSAR4SMExecutionRepository {
                     completed_at timestamptz,
                     message text
                 )
+                """);
+
+        db.execute("""
+                ALTER TABLE execution_jobs
+                    DROP CONSTRAINT IF EXISTS execution_jobs_minimum_dry_check,
+                    ADD CONSTRAINT execution_jobs_minimum_dry_check
+                        CHECK (minimum_dry BETWEEN 2 AND 5)
                 """);
 
         db.execute("""
@@ -289,6 +296,9 @@ public class InSAR4SMExecutionRepository {
         Objects.requireNonNull(id);
         Objects.requireNonNull(scope);
         Objects.requireNonNull(c);
+        if (scope != ExecutionScope.SELECTED_AOIS) {
+            throw new IllegalArgumentException("Only selected AOIs are supported.");
+        }
 
         if (image == null || image.isBlank()) {
 
@@ -321,9 +331,25 @@ public class InSAR4SMExecutionRepository {
                 image
         );
 
-        if (scope == ExecutionScope.TOTAL_EUROPE) {
+        if (ids == null || ids.isEmpty()) {
 
-            db.update("""
+            throw new IllegalArgumentException(
+                    "At least one AOI is required."
+            );
+        }
+
+        long seq = 0;
+
+        for (Long aoi : new LinkedHashSet<>(ids)) {
+
+            if (aoi == null || aoi <= 0) {
+
+                throw new IllegalArgumentException(
+                        "Invalid AOI ID."
+                );
+            }
+
+            int inserted = db.update("""
                     INSERT INTO aoi_executions(
                         job_id,
                         aoi_id,
@@ -337,67 +363,23 @@ public class InSAR4SMExecutionRepository {
                         ?,
                         id,
                         code,
-                        row_number() OVER(ORDER BY id),
+                        ?,
                         'QUEUED',
                         'QUEUED',
                         now()
                     FROM aois
+                    WHERE id=?
                     """,
-                    id
+                    id,
+                    ++seq,
+                    aoi
             );
 
-        } else {
-
-            if (ids == null || ids.isEmpty()) {
+            if (inserted != 1) {
 
                 throw new IllegalArgumentException(
-                        "At least one AOI is required."
+                        "Unknown AOI ID: " + aoi
                 );
-            }
-
-            long seq = 0;
-
-            for (Long aoi : new LinkedHashSet<>(ids)) {
-
-                if (aoi == null || aoi <= 0) {
-
-                    throw new IllegalArgumentException(
-                            "Invalid AOI ID."
-                    );
-                }
-
-                int inserted = db.update("""
-                        INSERT INTO aoi_executions(
-                            job_id,
-                            aoi_id,
-                            aoi_code,
-                            seq,
-                            status,
-                            stage,
-                            updated_at
-                        )
-                        SELECT
-                            ?,
-                            id,
-                            code,
-                            ?,
-                            'QUEUED',
-                            'QUEUED',
-                            now()
-                        FROM aois
-                        WHERE id=?
-                        """,
-                        id,
-                        ++seq,
-                        aoi
-                );
-
-                if (inserted != 1) {
-
-                    throw new IllegalArgumentException(
-                            "Unknown AOI ID: " + aoi
-                    );
-                }
             }
         }
 
@@ -1129,6 +1111,44 @@ public class InSAR4SMExecutionRepository {
                     'CANCEL_REQUESTED'
                 )
                 """);
+    }
+
+    /** Requeue failed AOIs without changing completed AOIs or their history.
+     * Caller must ensure no worker/container is active for this job.
+     */
+    @Transactional
+    public int requeueFailedAois(UUID jobId) {
+        Objects.requireNonNull(jobId);
+        String status = db.query("""
+                SELECT status FROM execution_jobs WHERE id=? FOR UPDATE
+                """, (r, row) -> r.getString(1), jobId)
+                .stream().findFirst().orElseThrow(() ->
+                        new IllegalArgumentException("Unknown job."));
+        if (!Set.of("FAILED", "PARTIALLY_COMPLETED").contains(status)) {
+            throw new IllegalStateException("Job is not eligible for failed AOI retry.");
+        }
+        int count = db.update("""
+                WITH retried AS (
+                    UPDATE aoi_executions
+                    SET status='QUEUED', stage='QUEUED', started_at=NULL,
+                        completed_at=NULL, updated_at=now(), message='Retry requested'
+                    WHERE job_id=? AND status='FAILED'
+                    RETURNING job_id,aoi_id
+                )
+                INSERT INTO execution_stage_history(
+                    job_id,aoi_id,stage,status,recorded_at,message)
+                SELECT job_id,aoi_id,'QUEUED','QUEUED',now(),'Retry requested'
+                FROM retried
+                """, jobId);
+        if (count > 0) {
+            db.update("""
+                    DELETE FROM execution_progress p USING aoi_executions e
+                    WHERE p.job_id=e.job_id AND p.aoi_id=e.aoi_id
+                      AND e.job_id=? AND e.status='QUEUED'
+                    """, jobId);
+            jobStatus(jobId, InSAR4SMExecutionStatus.QUEUED, "Retry requested");
+        }
+        return count;
     }
 
     private static void validateLimit(int limit) {

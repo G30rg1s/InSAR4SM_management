@@ -99,7 +99,7 @@ public class InSAR4SMResultRepository {
                     historical_end_date DATE NOT NULL,
 
                     minimum_dry_acquisitions INTEGER NOT NULL
-                        CHECK(minimum_dry_acquisitions BETWEEN 3 AND 5),
+                        CHECK(minimum_dry_acquisitions BETWEEN 2 AND 5),
 
                     acquisition_date TIMESTAMPTZ NOT NULL,
 
@@ -135,9 +135,101 @@ public class InSAR4SMResultRepository {
                 )
                 """);
 
+        jdbc.execute("""
+                ALTER TABLE soil_moisture_results
+                    DROP CONSTRAINT IF EXISTS soil_moisture_results_minimum_dry_acquisitions_check,
+                    ADD CONSTRAINT soil_moisture_results_minimum_dry_acquisitions_check
+                        CHECK (minimum_dry_acquisitions BETWEEN 2 AND 5)
+                """);
+
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS soil_moisture_daily (
+                    aoi_id BIGINT NOT NULL CHECK (aoi_id > 0),
+                    aoi_code TEXT NOT NULL,
+                    acquisition_date DATE NOT NULL,
+                    sm_mean DOUBLE PRECISION NOT NULL,
+                    observation_count BIGINT NOT NULL CHECK (observation_count > 0),
+                    measurement_unit TEXT NOT NULL,
+                    PRIMARY KEY (aoi_id, acquisition_date)
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS soil_moisture_contribution_ledger (
+                    job_id UUID NOT NULL,
+                    aoi_id BIGINT NOT NULL,
+                    acquisition_date DATE NOT NULL,
+                    PRIMARY KEY (job_id, aoi_id, acquisition_date)
+                )
+                """);
         initializeStatisticsColumns();
 
         initializeIndexes();
+    }
+
+    /** Commit one contribution per logical job/AOI/UTC day, atomically. */
+    public int saveDailyContributions(List<InSAR4SMResult.DailyContribution> contributions) {
+        var snapshot = new ArrayList<>(List.copyOf(contributions));
+        var keys = new HashSet<List<Object>>();
+        for (var c : snapshot) {
+            if (!keys.add(List.of(c.jobId(), c.aoiId(), c.acquisitionDate()))) {
+                throw new IllegalArgumentException("Multiple contributions for one logical run/day; consolidate first.");
+            }
+        }
+        snapshot.sort(Comparator.comparingLong(InSAR4SMResult.DailyContribution::aoiId)
+                .thenComparing(InSAR4SMResult.DailyContribution::acquisitionDate)
+                .thenComparing(InSAR4SMResult.DailyContribution::jobId));
+        return Objects.requireNonNull(transaction.execute(status -> {
+            int inserted = 0;
+            for (var c : snapshot) {
+                int claimed = jdbc.update("""
+                        INSERT INTO soil_moisture_contribution_ledger(job_id,aoi_id,acquisition_date)
+                        VALUES (?,?,?) ON CONFLICT DO NOTHING
+                        """, c.jobId(), c.aoiId(), c.acquisitionDate());
+                if (claimed == 0) continue;
+                int updated = jdbc.update("""
+                        INSERT INTO soil_moisture_daily AS d
+                            (aoi_id,aoi_code,acquisition_date,sm_mean,observation_count,measurement_unit)
+                        VALUES (?,?,?,?,1,?)
+                        ON CONFLICT (aoi_id,acquisition_date) DO UPDATE SET
+                            sm_mean = d.sm_mean * (d.observation_count::double precision /
+                                (d.observation_count + 1)) + EXCLUDED.sm_mean /
+                                (d.observation_count + 1),
+                            observation_count = d.observation_count + 1
+                        WHERE d.measurement_unit = EXCLUDED.measurement_unit
+                          AND d.aoi_code = EXCLUDED.aoi_code
+                        """, c.aoiId(), c.aoiCode(), c.acquisitionDate(), c.mean(), c.measurementUnit());
+                if (updated != 1) throw new IllegalStateException("Conflicting aggregate unit or AOI code.");
+                inserted++;
+            }
+            return inserted;
+        }));
+    }
+
+    public List<InSAR4SMResult.DailyAggregate> findDailyAggregates(
+            long aoiId, LocalDate from, LocalDate to, int limit, int offset) {
+        if (aoiId <= 0 || (from != null && to != null && from.isAfter(to))) {
+            throw new IllegalArgumentException("Invalid AOI or date range.");
+        }
+        StringBuilder sql = new StringBuilder("SELECT * FROM soil_moisture_daily WHERE aoi_id=?");
+        List<Object> args = new ArrayList<>();
+        args.add(aoiId);
+        if (from != null) { sql.append(" AND acquisition_date>=?"); args.add(from); }
+        if (to != null) { sql.append(" AND acquisition_date<=?"); args.add(to); }
+        sql.append(" ORDER BY acquisition_date DESC LIMIT ? OFFSET ?");
+        args.add(bounded(limit));
+        args.add(Math.max(0, offset));
+        return jdbc.query(sql.toString(), (rs, row) -> new InSAR4SMResult.DailyAggregate(
+                rs.getLong("aoi_id"), rs.getString("aoi_code"),
+                rs.getObject("acquisition_date", LocalDate.class), rs.getDouble("sm_mean"),
+                rs.getLong("observation_count"), rs.getString("measurement_unit")), args.toArray());
+    }
+
+    public long countDailyAggregates() {
+        return queryCount("SELECT COUNT(*) FROM soil_moisture_daily");
+    }
+
+    public long countDailyAggregateAois() {
+        return queryCount("SELECT COUNT(DISTINCT aoi_id) FROM soil_moisture_daily");
     }
 
     private void initializeStatisticsColumns() {

@@ -4,6 +4,8 @@ import InSAR4SMCore.InSAR4SMExecution.Configuration
         .InSAR4SMExecutionRequest;
 
 import org.springframework.http.*;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
@@ -20,8 +22,20 @@ public class InSAR4SMExecutionController {
         this.service = service;
     }
 
+    /** Null or false keeps the original pinned image on normal resume. */
     public record ResumeRequest(
-            UUID authenticationSessionId) {
+            UUID authenticationSessionId,
+            Boolean useLatestImage) {
+
+        public ResumeRequest(UUID authenticationSessionId) {
+            this(authenticationSessionId, null);
+        }
+    }
+
+    /** Null or true selects the current image for a failed-AOI retry. */
+    public record RetryRequest(
+            UUID authenticationSessionId,
+            Boolean useLatestImage) {
     }
 
     private static <T> ResponseEntity<T> response(
@@ -201,10 +215,40 @@ public class InSAR4SMExecutionController {
                         ? null
                         : request.authenticationSessionId();
 
+        boolean useLatestImage = request != null
+                && Boolean.TRUE.equals(request.useLatestImage());
+
         return response(
                 service.resume(
                         id,
-                        authenticationSessionId
+                        authenticationSessionId,
+                        useLatestImage
+                ),
+                HttpStatus.ACCEPTED
+        );
+    }
+
+    @PostMapping("/{id}/retry")
+    public ResponseEntity<?> retry(
+            @PathVariable UUID id,
+
+            @RequestBody(required = false)
+            RetryRequest request) {
+
+        UUID authenticationSessionId = request == null
+                ? null
+                : request.authenticationSessionId();
+
+        // Retry normally uses the current image (for example after a Python fix).
+        // Explicit false requests the original pinned image instead.
+        boolean useLatestImage = request == null
+                || !Boolean.FALSE.equals(request.useLatestImage());
+
+        return response(
+                service.retry(
+                        id,
+                        authenticationSessionId,
+                        useLatestImage
                 ),
                 HttpStatus.ACCEPTED
         );
@@ -217,6 +261,22 @@ public class InSAR4SMExecutionController {
         return response(
                 service.cancel(id),
                 HttpStatus.ACCEPTED
+        );
+    }
+
+    @ExceptionHandler({
+            HttpMessageNotReadableException.class,
+            MethodArgumentTypeMismatchException.class
+    })
+    public ResponseEntity<?> invalidInput() {
+
+        // Do not echo malformed JSON or internal request-conversion diagnostics.
+        return response(
+                Map.of(
+                        "success", false,
+                        "message", "Invalid request body or parameter."
+                ),
+                HttpStatus.BAD_REQUEST
         );
     }
 

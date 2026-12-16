@@ -5,11 +5,11 @@ import java.time.ZoneId;
 
 public class InSAR4SMExecutionConfiguration {
 
-    public static final int MIN_DRY_ACQUISITIONS = 3;
+    public static final int MIN_DRY_ACQUISITIONS = 2;
 
     public static final int MAX_MINIMUM_DRY_ACQUISITIONS = 5;
 
-    public static final int DEFAULT_MINIMUM_DRY_ACQUISITIONS = 3;
+    public static final int DEFAULT_MINIMUM_DRY_ACQUISITIONS = 2;
 
     private static final ZoneId EXECUTION_TIME_ZONE =
             ZoneId.of("Europe/Athens");
@@ -115,7 +115,7 @@ public class InSAR4SMExecutionConfiguration {
                 > MAX_MINIMUM_DRY_ACQUISITIONS) {
 
             throw new IllegalArgumentException(
-                    "Minimum dry acquisitions must be between 3 and 5."
+                    "Minimum dry acquisitions must be between 2 and 5."
             );
         }
 

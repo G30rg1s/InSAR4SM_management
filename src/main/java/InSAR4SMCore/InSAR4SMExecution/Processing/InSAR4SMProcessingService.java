@@ -356,7 +356,7 @@ public class InSAR4SMProcessingService {
                 new ArrayList<>();
 
         for (TrackAssessment track :
-                drySearchResult.tracks()) {
+                drySearchResult.getEligibleTracks()) {
 
             Map<String, Object> trackData =
                     new LinkedHashMap<>();
@@ -598,7 +598,7 @@ public class InSAR4SMProcessingService {
             throw new IllegalStateException("Invalid processing timestamps.");
         }
         Map<String, TrackAssessment> expected = new LinkedHashMap<>();
-        for (TrackAssessment track : search.tracks()) {
+        for (TrackAssessment track : search.getEligibleTracks()) {
             if (expected.put(track.trackId(), track) != null) {
                 throw new IllegalStateException("Duplicate requested track.");
             }
@@ -788,7 +788,7 @@ public class InSAR4SMProcessingService {
         Path meteoRoot = batchId == null
                 ? Path.of(configuration.getEra5Directory(), search.aoiCode())
                 : Path.of(configuration.getEra5BatchesDirectory(), batchId.toString());
-        for (TrackAssessment track : search.tracks()) {
+        for (TrackAssessment track : search.getEligibleTracks()) {
             Path stack = Path.of(Objects.requireNonNull(track.stackFile()).path());
             Path meteo = Path.of(Objects.requireNonNull(track.meteoFile()).path());
             if (!stack.equals(stack.normalize()) || !meteo.equals(meteo.normalize())
@@ -903,10 +903,9 @@ public class InSAR4SMProcessingService {
             );
         }
 
-        Objects.requireNonNull(
-                drySearchResult.satelliteMission(),
-                "Satellite mission is required."
-        );
+        if (drySearchResult.satelliteMission() != SatelliteMission.NISAR) {
+            throw new IllegalArgumentException("Only NISAR is supported.");
+        }
 
         Objects.requireNonNull(
                 drySearchResult.targetDate(),
@@ -921,23 +920,22 @@ public class InSAR4SMProcessingService {
         int minimum =
                 drySearchResult.minimumDryAcquisitions();
 
-        if (minimum < 3 || minimum > 5) {
+        if (minimum < 2 || minimum > 5) {
 
             throw new IllegalArgumentException(
                     "Minimum dry acquisitions "
-                            + "must be between 3 and 5."
+                            + "must be between 2 and 5."
             );
         }
 
-        if (drySearchResult.tracks().isEmpty()) {
-
+        if (drySearchResult.getEligibleTracks().size() != 1) {
             throw new IllegalStateException(
-                    "No SAR tracks available for processing."
+                    "Individual processing requires exactly one eligible SAR track."
             );
         }
 
         for (TrackAssessment track :
-                drySearchResult.tracks()) {
+                drySearchResult.getEligibleTracks()) {
 
             if (!track.meetsMinimum(minimum)) {
 

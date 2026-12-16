@@ -39,6 +39,9 @@ public class DryAcquisitionSearchService {
                     DryAcquisitionSearchService.class
             );
 
+    private static final int SEARCH_STEP_DAYS = 90;
+    private static final int MAX_HISTORY_DAYS = 360;
+
     private final InSAR4SMContainerService containerService;
     private final InSAR4SMContainerConfiguration configuration;
     private final ObjectMapper objectMapper;
@@ -277,6 +280,13 @@ public class DryAcquisitionSearchService {
                     .toList();
         }
 
+        public java.util.Optional<TrackAssessment> selectEligibleTrack(String trackId) {
+            Objects.requireNonNull(trackId, "Track ID is required.");
+            return getEligibleTracks().stream()
+                    .filter(track -> track.trackId().equals(trackId))
+                    .findFirst();
+        }
+
         public List<TrackAssessment> getInsufficientTracks() {
 
             return tracks.stream()
@@ -352,10 +362,14 @@ public class DryAcquisitionSearchService {
         Set<String> discoveredTrackIds =
                 new HashSet<>();
 
-        LocalDate currentStartDate =
-                initialStartDate.isBefore(earliestAvailableDate)
-                        ? earliestAvailableDate
-                        : initialStartDate;
+        LocalDate historyFloor = targetDate.minusDays(MAX_HISTORY_DAYS);
+        if (earliestAvailableDate.isAfter(historyFloor)) {
+            historyFloor = earliestAvailableDate;
+        }
+        LocalDate currentStartDate = targetDate.minusDays(SEARCH_STEP_DAYS);
+        if (currentStartDate.isBefore(historyFloor)) {
+            currentStartDate = historyFloor;
+        }
 
         SearchWindow currentWindow =
                 new SearchWindow(
@@ -493,27 +507,27 @@ public class DryAcquisitionSearchService {
                         .historicalAvailabilityExhausted()
 
                         || !currentWindow.startDate()
-                        .isAfter(earliestAvailableDate)) {
+                        .isAfter(historyFloor)) {
 
                     status =
                             SearchStatus.INSUFFICIENT_DATA;
 
                     errorMessage =
                             "Insufficient dry SAR acquisitions "
-                                    + "within available historical data.";
+                                    + "within available historical data (maximum 360 days).";
 
                     break;
                 }
 
                 LocalDate nextStartDate =
                         currentWindow.startDate()
-                                .minusDays(extensionDays);
+                                .minusDays(SEARCH_STEP_DAYS);
 
                 if (nextStartDate
-                        .isBefore(earliestAvailableDate)) {
+                        .isBefore(historyFloor)) {
 
                     nextStartDate =
-                            earliestAvailableDate;
+                            historyFloor;
                 }
 
                 LOGGER.info(
@@ -754,7 +768,7 @@ public class DryAcquisitionSearchService {
         }
 
         return tracks.stream()
-                .allMatch(track ->
+                .anyMatch(track ->
                         track.meetsMinimum(
                                 minimumDryAcquisitions
                         )
@@ -857,7 +871,7 @@ public class DryAcquisitionSearchService {
                 .MAX_MINIMUM_DRY_ACQUISITIONS) {
 
             throw new IllegalArgumentException(
-                    "Minimum dry acquisitions must be between 3 and 5."
+                    "Minimum dry acquisitions must be between 2 and 5."
             );
         }
     }

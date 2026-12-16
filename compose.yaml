@@ -41,6 +41,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Password required}
       DOCKER_HOST: unix:///var/run/docker.sock
       INSAR4SM_MANAGEMENT_STARTUP_TASK: ${STARTUP_TASK:-none}
+      INSAR4SM_STORAGE_ROOT: /app/data
 
     ports:
       - "127.0.0.1:8080:8080"
@@ -51,6 +52,16 @@ services:
 
 volumes:
   postgis_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: "${INSAR4SM_STORAGE_ROOT:?Run install.ps1 and load .storage.env}/postgresql"
 
   shared_data:
     name: insar4sm-shared-data
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: "${INSAR4SM_STORAGE_ROOT:?Run install.ps1 and load .storage.env}/data"

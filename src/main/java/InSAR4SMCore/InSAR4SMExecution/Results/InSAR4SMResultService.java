@@ -34,6 +34,7 @@ import java.nio.file.*;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.*;
 import java.util.concurrent.CancellationException;
 
@@ -401,7 +402,8 @@ public class InSAR4SMResultService {
                 if ("JSON".equals(file.outputFormat().name())) {
                     SoilMoistureStatistics verified = readJsonStatistics(
                             real, processing, track.trackId(), file);
-                    if (fileStatistics != null && !fileStatistics.equals(verified)) {
+                    if (fileStatistics != null && (fileStatistics.getValidSampleCount() != verified.getValidSampleCount()
+                            || fileStatistics.getTotalSampleCount() != verified.getTotalSampleCount())) {
                         throw new IOException("Supplied statistics do not match output JSON.");
                     }
                     fileStatistics = verified;
@@ -486,7 +488,38 @@ public class InSAR4SMResultService {
 
         checkCancellation(context);
 
-        return repository.saveAll(results);
+        // Consolidate acquisitions on the same UTC day into one logical-run contribution.
+        Map<LocalDate, List<InSAR4SMResult>> byDay = new TreeMap<>();
+        Set<Instant> acquisitions = new HashSet<>();
+        for (InSAR4SMResult result : results) {
+            if (!"JSON".equals(result.outputFormat())) continue;
+            if (!acquisitions.add(result.acquisitionDate())) {
+                throw new IOException("Duplicate acquisition in processing output.");
+            }
+            byDay.computeIfAbsent(result.acquisitionDayUtc(), key -> new ArrayList<>()).add(result);
+        }
+        if (byDay.isEmpty()) throw new IOException("Validated JSON observations are required.");
+        List<InSAR4SMResult.DailyContribution> contributions = new ArrayList<>();
+        for (var entry : byDay.entrySet()) {
+            double mean = 0;
+            long count = 0;
+            String unit = entry.getValue().getFirst().measurementUnit();
+            for (var result : entry.getValue()) {
+                if (!Objects.equals(unit, result.measurementUnit())) {
+                    throw new IOException("Inconsistent measurement units for acquisition day.");
+                }
+                if (result.hasValidSoilMoistureValues()) {
+                    count++;
+                    mean += (result.statistics().mean() - mean) / count;
+                }
+            }
+            if (count > 0) contributions.add(new InSAR4SMResult.DailyContribution(
+                    context.jobId(), context.aoiId(), context.aoiCode(), entry.getKey(), mean, unit));
+        }
+        checkCancellation(context);
+        repository.saveDailyContributions(contributions);
+        // Return transient metadata for existing pipeline callers; do not register file paths.
+        return List.copyOf(results);
     }
 
     private static SoilMoistureStatistics readJsonStatistics(
@@ -525,29 +558,33 @@ public class InSAR4SMResultService {
             }
             long total = requiredCount(stats, "totalPixelCount");
             long valid = requiredCount(stats, "validPixelCount");
-            long observedValid = 0;
+            if (values.size() != 1024 || total != 1024) {
+                throw new IOException("Expected exactly 1024 grid points.");
+            }
+            List<Double> observed = new ArrayList<>();
             for (JsonNode value : values) {
                 if (Thread.currentThread().isInterrupted()) {
                     throw new java.io.InterruptedIOException("Statistics validation interrupted.");
                 }
                 if (value.isNull()) continue;
-                if (!value.isNumber() || !Double.isFinite(value.doubleValue())) {
-                    throw new IOException("Invalid grid-point observation.");
-                }
-                observedValid++;
+                if (!value.isNumber()) throw new IOException("Invalid grid-point observation.");
+                double x = value.doubleValue();
+                if (Double.isFinite(x)) observed.add(x);
             }
-            if (total != values.size() || valid != observedValid) {
+            if (valid != observed.size()) {
                 throw new IOException("Statistics sample counts do not match observations.");
             }
-            return new SoilMoistureStatistics(
-                    nullableNumber(stats, "mean"),
-                    nullableNumber(stats, "minimum"),
-                    nullableNumber(stats, "maximum"),
-                    nullableNumber(stats, "median"),
-                    nullableNumber(stats, "standardDeviation"),
-                    total, valid,
-                    Instant.parse(stats.path("calculatedAt").asText()),
-                    SampleKind.GRID_POINT);
+            Instant calculatedAt = Instant.parse(stats.path("calculatedAt").asText());
+            if (observed.isEmpty()) return new SoilMoistureStatistics(
+                    null, null, null, null, null, total, 0, calculatedAt, SampleKind.GRID_POINT);
+            observed.sort(Double::compare);
+            double mean = observed.stream().mapToDouble(Double::doubleValue).average().orElseThrow();
+            int n = observed.size();
+            double median = n % 2 == 0 ? observed.get(n / 2 - 1) / 2 + observed.get(n / 2) / 2
+                    : observed.get(n / 2);
+            double deviation = Math.sqrt(observed.stream().mapToDouble(x -> (x - mean) * (x - mean)).average().orElseThrow());
+            return new SoilMoistureStatistics(mean, observed.getFirst(), observed.getLast(),
+                    median, deviation, total, valid, calculatedAt, SampleKind.GRID_POINT);
         } catch (RuntimeException exception) {
             throw new IOException("Invalid soil moisture result metadata.", exception);
         }
@@ -668,6 +705,15 @@ public class InSAR4SMResultService {
                 offset
         );
     }
+
+    public List<InSAR4SMResult.DailyAggregate> findDailyAggregates(
+            long aoiId, LocalDate from, LocalDate to, int limit, int offset) {
+        return repository.findDailyAggregates(aoiId, from, to, limit, offset);
+    }
+
+    public long countDailyAggregates() { return repository.countDailyAggregates(); }
+
+    public long countDailyAggregateAois() { return repository.countDailyAggregateAois(); }
 
     public ResultsSummary getSummary() {
 

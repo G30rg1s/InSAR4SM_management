@@ -3,6 +3,10 @@ package InSAR4SMCore.InSAR4SMWebInterface;
 import InSAR4SMCore.InSAR4SMDataAcquisition.AOI.GISCODataService;
 import InSAR4SMCore.InSAR4SMDataAcquisition.AOI.EuropeBoundaryService;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -42,6 +46,8 @@ public class DashboardGeography {
     private final GISCODataService gisco;
     private final EuropeBoundaryService boundary;
     private final JdbcTemplate db;
+    private final DashboardStore store;
+    private final ObjectMapper objectMapper;
 
     private Map<String, Country> cache;
 
@@ -353,6 +359,90 @@ public class DashboardGeography {
 
             return shapefiles.getFirst();
         }
+    }
+
+    // --------------------------------------------------
+    // Individual AOI location
+    // --------------------------------------------------
+
+    public record AoiBounds(
+            double west,
+            double south,
+            double east,
+            double north
+    ) {}
+
+    public record AoiLocation(
+            long id,
+            String code,
+            double lat,
+            double lon,
+            double landPercentage,
+            boolean prepared,
+            boolean soilgridsDownloaded,
+            AoiBounds bounds,
+            JsonNode geometry
+    ) {}
+
+    /**
+     * Resolve a selected AOI independently of the visible map and the
+     * cached country outlines. It does not prepare, download or change
+     * the AOI. Its original polygon is transformed to WGS84 by the store.
+     */
+    public Optional<AoiLocation> locateAoi(String code) {
+        return store.findAoiByCode(code).map(this::toAoiLocation);
+    }
+
+    private AoiLocation toAoiLocation(Map<String, Object> row) {
+        try {
+            Object value = row.get("geometry_geojson");
+
+            if (!(value instanceof String geometryJson)) {
+                throw new IllegalStateException("AOI geometry is unavailable.");
+            }
+
+            JsonNode geometry = objectMapper.readTree(geometryJson);
+
+            if (geometry == null || !geometry.isObject()
+                    || !"Polygon".equals(geometry.path("type").asText())
+                    || !geometry.path("coordinates").isArray()) {
+                throw new IllegalStateException("AOI map geometry is unavailable.");
+            }
+
+            long id = ((Number) row.get("id")).longValue();
+            String code = (String) row.get("code");
+
+            AoiBounds bounds = new AoiBounds(
+                    coordinate(row, "west"),
+                    coordinate(row, "south"),
+                    coordinate(row, "east"),
+                    coordinate(row, "north")
+            );
+
+            return new AoiLocation(
+                    id,
+                    code,
+                    coordinate(row, "lat"),
+                    coordinate(row, "lon"),
+                    coordinate(row, "land_percentage"),
+                    Boolean.TRUE.equals(row.get("prepared")),
+                    Boolean.TRUE.equals(row.get("soilgrids_downloaded")),
+                    bounds,
+                    geometry
+            );
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException("AOI map geometry could not be decoded.", exception);
+        }
+    }
+
+    private static double coordinate(Map<String, Object> row, String name) {
+        Object value = row.get(name);
+
+        if (!(value instanceof Number number) || !Double.isFinite(number.doubleValue())) {
+            throw new IllegalStateException("AOI map coordinates are unavailable.");
+        }
+
+        return number.doubleValue();
     }
 
     // --------------------------------------------------

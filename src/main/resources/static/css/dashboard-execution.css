@@ -32,3 +32,8 @@
 #exec-message, #exec-auth { white-space: pre-wrap; }
 #exec-message:empty, #exec-auth:empty, #exec-running-aoi:empty { display: none; }
 @media (max-width: 720px) { #execution .exec-mission-label { flex-basis: 100%; } #execution .toolbar > button { flex: 1 1 auto; } #exec-map-host .map-card { padding: 9px; } }
+#execution #exec-aoi-message { overflow-wrap: anywhere; }
+#execution #exec-aoi-message:empty { display: none; }
+#execution #exec-retry:not(:disabled) { background: #17677b; color: #fff; border-color: #17677b; }
+#execution #exec-retry:not(:disabled):hover { background: #11586a; }
+#execution #exec-restart-image { max-width: 100%; }

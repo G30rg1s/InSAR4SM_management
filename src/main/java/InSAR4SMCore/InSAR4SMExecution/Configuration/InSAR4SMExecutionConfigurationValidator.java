@@ -89,7 +89,7 @@ public class InSAR4SMExecutionConfigurationValidator {
                 .MAX_MINIMUM_DRY_ACQUISITIONS) {
 
             errors.add(
-                    "Minimum dry acquisitions must be between 3 and 5."
+                    "Minimum dry acquisitions must be between 2 and 5."
             );
         }
     }
