@@ -1,15 +1,7 @@
-/* InSAR4SM dashboard — stylesheet entry point. Keep import order. */
-@import url("dashboard-base.css");
-@import url("dashboard-sidebar.css");
-@import url("dashboard-layout.css");
-@import url("dashboard-overview.css");
-@import url("dashboard-components.css");
-@import url("dashboard-explorer.css");
-@import url("dashboard-progress.css");
-@import url("dashboard-jobs.css");
-@import url("dashboard-notifications.css");
-@import url("dashboard-responsive.css");
-@import url("dashboard-administrative.css");
-@import url("dashboard-execution.css");
-@import url("dashboard-results.css");
-@import url("dashboard-management.css");
+/* Results panel: reconstructed styles; shared controls use dashboard-components.css. */
+#results .card { min-width: 0; }
+#results .toolbar > label { flex: 1 1 160px; min-width: 0; }
+#results .result-series { margin: 16px 0; min-width: 0; }
+#results .result-series canvas { display: block; width: 100%; height: auto; max-width: 900px; }
+#results #res-message { overflow-wrap: anywhere; }
+@media (max-width: 720px) { #results .toolbar > label { flex-basis: 100%; } #results .section-title { flex-wrap: wrap; } }

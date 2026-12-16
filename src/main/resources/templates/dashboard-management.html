@@ -1,63 +1,8 @@
-<section xmlns:th="http://www.thymeleaf.org" th:fragment="content"
-         class="panel" id="results" hidden>
-  <div class="section-title">
-    <div>
-      <h2>Soil moisture results</h2>
-      <p>Permanent NISAR daily soil moisture means by AOI and acquisition date.</p>
-    </div>
-    <button id="res-refresh" class="secondary" type="button">Refresh</button>
-  </div>
-
-  <div class="metrics">
-    <article class="metric">
-      <span>Processed AOIs</span>
-      <strong id="res-aois">—</strong>
-    </article>
-    <article class="metric">
-      <span>Daily results</span>
-      <strong id="res-total">—</strong>
-    </article>
-  </div>
-
-  <article class="card">
-    <h2>AOI acquisition history</h2>
-    <form id="res-form">
-      <div class="toolbar">
-        <label>AOI code
-          <input name="aoiCode" placeholder="AOI-432-1348" maxlength="50"
-                 autocomplete="off" required>
-        </label>
-        <label>From (UTC)
-          <input name="acquisitionFrom" type="date">
-        </label>
-        <label>To (UTC)
-          <input name="acquisitionTo" type="date">
-        </label>
-        <button class="primary" type="submit">Apply filters</button>
-        <button id="res-reset" class="secondary" type="button">Reset</button>
-      </div>
-    </form>
-    <p class="small muted">Acquisition dates are actual UTC acquisition days, not the execution target date. The daily mean is aggregated across distinct contributing runs; retries do not contribute twice.</p>
-    <p id="res-message" role="status">Enter an AOI code to view its acquisition history.</p>
-    <div class="result-series">
-      <h3>Daily mean — displayed page</h3>
-      <canvas id="res-series" width="900" height="270" role="img"
-              aria-label="Daily soil moisture mean by acquisition date. Exact values are in the table below.">
-        Daily soil moisture means are available in the results table.
-      </canvas>
-    </div>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr><th>AOI</th><th>Acquisition date (UTC)</th><th>Daily mean</th><th>Run count</th><th>Unit</th></tr>
-        </thead>
-        <tbody id="res-body"></tbody>
-      </table>
-    </div>
-    <div class="pagination">
-      <button id="res-prev" class="secondary" type="button" disabled>Previous</button>
-      <span id="res-page">—</span>
-      <button id="res-next" class="secondary" type="button" disabled>Next</button>
-    </div>
-  </article>
+<section xmlns:th="http://www.thymeleaf.org" th:fragment="content" class="panel" id="management" hidden>
+  <div class="section-title"><div><h2>Storage and job management</h2><p>Inspect storage and job-owned temporary files.</p></div><button id="mgmt-refresh" class="secondary" type="button">Refresh</button></div>
+  <article class="card"><h2>Storage</h2><div class="kv"><span>Storage root</span><strong id="mgmt-storage-root">—</strong></div>
+    <div class="metrics management-metrics"><article class="metric"><span>Total</span><strong id="mgmt-total">—</strong></article><article class="metric"><span>Used</span><strong id="mgmt-used">—</strong></article><article class="metric"><span>Available</span><strong id="mgmt-free">—</strong></article></div>
+    <p id="mgmt-storage-warning" class="management-warning" role="status"></p></article>
+  <article class="card"><h2>Individual jobs</h2><p id="mgmt-message" role="status"></p><div class="table-wrap"><table><thead><tr><th>Job</th><th>Status</th><th>Created</th><th>AOIs</th><th>Completed</th><th>Failed</th><th>Batches</th><th>Retained batches</th><th>Action</th></tr></thead><tbody id="mgmt-jobs"></tbody></table></div></article>
+  <article class="card" id="mgmt-preview" hidden><h2>Deletion preview</h2><div class="kv"><span>Job</span><strong id="mgmt-preview-job">—</strong></div><div class="kv"><span>Status</span><strong id="mgmt-preview-status">—</strong></div><div class="kv"><span>Estimated reclaimable space</span><strong id="mgmt-preview-size">—</strong></div><p id="mgmt-preview-note"></p><div class="table-wrap"><table><thead><tr><th>File</th><th>Size</th></tr></thead><tbody id="mgmt-files"></tbody></table></div><div class="toolbar management-actions"><button id="mgmt-delete-temp" class="secondary management-delete" type="button" disabled>Delete temporary files</button><button id="mgmt-delete-job" class="secondary management-delete" type="button" disabled>Delete job and temporary files</button></div></article>
 </section>
