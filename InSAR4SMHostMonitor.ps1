@@ -39,7 +39,7 @@ try {
             }
             $temp = Join-Path $OutputDirectory ('resources-' + [Guid]::NewGuid().ToString('N') + '.tmp')
             [IO.File]::WriteAllText($temp, ($snapshot | ConvertTo-Json -Depth 5 -Compress), $encoding)
-            if ([IO.File]::Exists($target)) { [IO.File]::Replace($temp,$target,$null) }
+            if ([IO.File]::Exists($target)) { [IO.File]::Replace($temp,$target,[NullString]::Value) }
             else { [IO.File]::Move($temp,$target) }
         } catch {
             Write-Warning ('Host measurement failed: ' + $_.Exception.Message)
