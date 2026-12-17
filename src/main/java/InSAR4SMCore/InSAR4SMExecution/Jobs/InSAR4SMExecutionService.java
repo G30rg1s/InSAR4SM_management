@@ -82,6 +82,8 @@ public class InSAR4SMExecutionService {
     private final JdbcTemplate managementDb;
     private final TransactionTemplate managementTransaction;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> new Thread(r,"insar4sm-job-worker"));
+    // One authentication session per logical job, not per AOI, batch or retry.
+    // Keep it through pause/credential interruption; terminal paths close it.
     private final Map<UUID,UUID> sessions = new HashMap<>();
     private UUID activeJob;
     private UUID retainedJob;
@@ -272,15 +274,31 @@ public class InSAR4SMExecutionService {
     }
     private void publishProgress(UUID id, long aoiId, ProgressUpdate progress) {
         // Never persist free-form provider messages. Numeric fields originate from the parser.
+        // The pipeline emits a fixed-format, credential-free reconnect warning.
+        // Preserve only that exact vocabulary so Inspect can show the retry and delay.
+        String safeMessage = safeReconnectMessage(progress);
         ProgressUpdate safe = new ProgressUpdate(progress.stage(), progress.eventStatus(),
                 progress.trackId(), progress.progressPercent(), progress.downloadedBytes(),
                 progress.totalBytes(), progress.downloadSpeedBytesPerSecond(),
-                progress.elapsedSeconds(), null, progress.recordedAt());
+                progress.elapsedSeconds(), safeMessage, progress.recordedAt());
         repository.updateProgress(id,aoiId,safe);
         if (Set.of("STARTED","COMPLETED","REUSED","FAILED","CANCELLED",
                 "INSUFFICIENT_DATA","CREDENTIALS_REQUIRED","AUTHENTICATION_FAILED","NO_DATA","WARNING").contains(safe.eventStatus())) {
             repository.recordProgressEvent(id,aoiId,safe);
         }
+    }
+    private static String safeReconnectMessage(ProgressUpdate progress) {
+        if (!"authentication-retry".equals(progress.stage())
+                || !"WARNING".equals(progress.eventStatus())
+                || progress.message() == null) {
+            return null;
+        }
+        String message = progress.message();
+        return message.matches(
+                "(?:NASA|COPERNICUS) reconnect attempt "
+                        + "(?:2/5 in 30|3/5 in 60|4/5 in 120|5/5 in 180) seconds "
+                        + "\\((?:CONNECTION_ERROR|TIMEOUT|RATE_LIMITED|PROVIDER_UNAVAILABLE|UNCONFIRMED)\\)\\.")
+                ? message : null;
     }
     public synchronized InSAR4SMExecutionJob pause(UUID id) {
         if(id == null || !id.equals(activeJob) || get(id).status()!=RUNNING) throw new IllegalStateException("Job is not running.");
@@ -663,6 +681,10 @@ public class InSAR4SMExecutionService {
                         return;
                     }
                     if (outcome == PipelineOutcome.CREDENTIALS_REQUIRED) {
+                        // The pipeline has already exhausted its bounded transient
+                        // retries, or credentials need user attention. Do not retry
+                        // the whole AOI here and do not close its job-owned session.
+                        // Preserve the existing manual Update Credentials and Resume.
                         repository.stage(id, aoi.aoiId(), CREDENTIALS_REQUIRED,
                                 Stage.AUTHENTICATION, target, "Updated credentials required");
                         scheduling.recordOutcome(selection, finalExecution);

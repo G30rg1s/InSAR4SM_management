@@ -8,6 +8,7 @@ import InSAR4SMCore.InSAR4SMExecution.Communication.*;
 import InSAR4SMCore.InSAR4SMExecution.Communication.InSAR4SMPythonEventParser.PythonEvent;
 import InSAR4SMCore.InSAR4SMExecution.Configuration.InSAR4SMExecutionConfiguration.SatelliteMission;
 import InSAR4SMCore.InSAR4SMExecution.Jobs.InSAR4SMAOIExecution.Stage;
+import InSAR4SMCore.InSAR4SMExecution.Jobs.InSAR4SMExecutionRepository.ProgressUpdate;
 import InSAR4SMCore.InSAR4SMExecution.Jobs.InSAR4SMExecutionService.*;
 import InSAR4SMCore.InSAR4SMExecution.Processing.InSAR4SMProcessingResult.*;
 import InSAR4SMCore.InSAR4SMExecution.Results.InSAR4SMResultService;
@@ -29,6 +30,11 @@ import java.util.function.Consumer;
 public class InSAR4SMScientificPipeline implements ScientificPipeline {
     private static final Logger LOGGER = LoggerFactory.getLogger(InSAR4SMScientificPipeline.class);
     private static final int MINIMUM_TOTAL_ACQUISITIONS = 1;
+    // The initial acquisition call counts as attempt 1 (four automatic retries).
+    private static final int MAX_PROVIDER_ATTEMPTS = 5;
+    private static final List<Integer> RECONNECT_DELAYS_SECONDS = List.of(30, 60, 120, 180);
+    private static final Set<String> RETRYABLE_AUTHENTICATION_REASONS = Set.of(
+            "CONNECTION_ERROR", "TIMEOUT", "RATE_LIMITED", "PROVIDER_UNAVAILABLE", "UNCONFIRMED");
     private final InSAR4SMContainerService containers;
     private final InSAR4SMContainerConfiguration configuration;
     private final InSAR4SMAuthenticationService authentication;
@@ -49,6 +55,7 @@ public class InSAR4SMScientificPipeline implements ScientificPipeline {
         volatile boolean cancelled;
         volatile String containerExecutionId;
         volatile PipelineOutcome blockedOutcome;
+        volatile Stage stage;
         BatchInputs inputs;
     }
 
@@ -155,7 +162,16 @@ public class InSAR4SMScientificPipeline implements ScientificPipeline {
             return new BatchExecution(ex.outcome, run.inputs);
         } catch (Exception ex) {
             if (isCancelled(context, run)) return new BatchExecution(PipelineOutcome.CANCELLED, run.inputs);
-            LOGGER.warn("Scientific pipeline failed for AOI {}: {}", context.aoiCode(), ex.getClass().getSimpleName());
+            // These are local result-validation messages, not raw provider output.
+            // Keep credential-bearing provider exceptions out of the management log.
+            if (ex.getClass() == IOException.class
+                    && (run.stage == Stage.VALIDATION || run.stage == Stage.RESULTS)) {
+                LOGGER.warn("Scientific pipeline failed for AOI {} at {}: {}: {}",
+                        context.aoiCode(), run.stage, ex.getClass().getSimpleName(), ex.getMessage());
+            } else {
+                LOGGER.warn("Scientific pipeline failed for AOI {} at {}: {}",
+                        context.aoiCode(), run.stage, ex.getClass().getSimpleName());
+            }
             return new BatchExecution(PipelineOutcome.FAILED, run.inputs);
         } finally {
             String id = run.containerExecutionId;
@@ -207,10 +223,7 @@ public class InSAR4SMScientificPipeline implements ScientificPipeline {
                             if (!start.isBefore(searchEnd)) return new SearchAssessment(List.of(), false);
                             run.inputs = null;
                             report(c, run, Stage.SAR);
-                            run.inputs = invoke(c, run, newId(), operationId -> batches.acquireBatch(
-                                    batch, operationId, batchAoiFile, start, searchEnd, marginMeters,
-                                    MINIMUM_TOTAL_ACQUISITIONS, c.imageId(), c.authenticationSessionId(),
-                                    batchProgress(c, run)));
+                            run.inputs = acquireWithReconnect(c, run, batch, batchAoiFile, start, searchEnd);
                         }
                         CoverageAssessment coverage = invoke(c, run, newId(), operationId ->
                                 batches.assessBatchCoverage(batch, run.inputs, operationId,
@@ -336,6 +349,100 @@ public class InSAR4SMScientificPipeline implements ScientificPipeline {
             return PipelineOutcome.COMPLETED;
         }
         return PipelineOutcome.INSUFFICIENT_DATA;
+    }
+
+    /**
+     * Retry only authenticated acquisition failures, not scientific processing or
+     * result persistence. Reuse the identical batch, window, pinned image and
+     * job-owned credentials. The acquisition service validates/reuses retained files.
+     */
+    private BatchInputs acquireWithReconnect(PipelineContext c, ActiveRun run,
+                                             InSAR4SMDataBatch batch, String batchAoiFile,
+                                             Instant start, Instant end) throws Exception {
+        // Counters belong to this acquisition window, never to the job or session.
+        // Each provider gets a fresh budget once its acquisition succeeds.
+        Map<String, Integer> failedAttempts = new HashMap<>();
+        boolean retrying = false;
+        while (true) {
+            checkCancelled(c, run);
+            if (containers.storageInterruptionReason().isPresent()) {
+                throw new PipelineBlocked(PipelineOutcome.FAILED);
+            }
+            try {
+                BatchInputs inputs = invoke(c, run, newId(), operationId -> batches.acquireBatch(
+                        batch, operationId, batchAoiFile, start, end, marginMeters,
+                        MINIMUM_TOTAL_ACQUISITIONS, c.imageId(), c.authenticationSessionId(),
+                        batchProgress(c, run)));
+                if (retrying) {
+                    LOGGER.info("Provider acquisition resumed for job {}, AOI {}, batch {}.",
+                            c.jobId(), c.aoiCode(), batch.getBatchId());
+                }
+                return inputs;
+            } catch (BatchOperationException ex) {
+                InSAR4SMContainerResult result = ex.getResult();
+                checkCancelled(c, run);
+                if (result.isCancelled() || containers.storageInterruptionReason().isPresent()) {
+                    throw ex;
+                }
+                String operation = result.getCommand();
+                String provider;
+                if ("nisar-batch-acquire".equals(operation)) {
+                    provider = "NASA";
+                } else if ("era5-batch-acquire".equals(operation)) {
+                    provider = "COPERNICUS";
+                    // Reaching ERA5 proves NISAR completed successfully in this
+                    // call. Any future NASA failure is a new incident.
+                    failedAttempts.remove("NASA");
+                } else {
+                    throw ex;
+                }
+                if (!result.isAuthenticationFailed() || result.isCredentialsRequired()) {
+                    throw ex;
+                }
+                String reason = events.findTerminalEvent(result.getStandardOutput(), operation)
+                        .map(event -> event.payload().path("reason").asText("UNCONFIRMED"))
+                        .orElse("UNCONFIRMED").toUpperCase(Locale.ROOT);
+                // Never retry confirmed rejection, permission/client/TLS errors,
+                // or an unrelated acquisition error as a transient connection issue.
+                if (!RETRYABLE_AUTHENTICATION_REASONS.contains(reason)) {
+                    throw ex;
+                }
+                int failed = failedAttempts.merge(provider, 1, Integer::sum);
+                if (failed >= MAX_PROVIDER_ATTEMPTS) {
+                    LOGGER.warn("{} reconnect attempts exhausted ({}/{}) for job {}, AOI {}, batch {}: {}.",
+                            provider, failed, MAX_PROVIDER_ATTEMPTS,
+                            c.jobId(), c.aoiCode(), batch.getBatchId(), reason);
+                    // The existing requireSuccess/ExecutionService path retains
+                    // the batch and presents Update Credentials and Resume.
+                    throw ex;
+                }
+                int delay = RECONNECT_DELAYS_SECONDS.get(failed - 1);
+                String message = String.format(Locale.ROOT,
+                        "%s reconnect attempt %d/%d in %d seconds (%s).",
+                        provider, failed + 1, MAX_PROVIDER_ATTEMPTS, delay, reason);
+                LOGGER.warn("{} Job {}, AOI {}, batch {}.",
+                        message, c.jobId(), c.aoiCode(), batch.getBatchId());
+                report(c, run, Stage.AUTHENTICATION);
+                c.progressReporter().accept(new ProgressUpdate("authentication-retry", "WARNING",
+                        null, null, null, null, null, null, message, Instant.now()));
+                waitForReconnect(c, run, delay);
+                retrying = true;
+            }
+        }
+    }
+
+    private void waitForReconnect(PipelineContext c, ActiveRun run, int delaySeconds)
+            throws InterruptedException, PipelineBlocked {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(delaySeconds);
+        while (true) {
+            checkCancelled(c, run);
+            if (containers.storageInterruptionReason().isPresent()) {
+                throw new PipelineBlocked(PipelineOutcome.FAILED);
+            }
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) return;
+            TimeUnit.NANOSECONDS.sleep(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(250)));
+        }
     }
 
     private Consumer<String> batchProgress(PipelineContext c, ActiveRun run) {
@@ -476,6 +583,7 @@ public class InSAR4SMScientificPipeline implements ScientificPipeline {
     }
     private void report(PipelineContext c, ActiveRun run, Stage stage) {
         checkCancelled(c, run);
+        run.stage = stage;
         c.reporter().report(stage);
     }
     @FunctionalInterface private interface Operation<T> { T execute(String executionId) throws Exception; }

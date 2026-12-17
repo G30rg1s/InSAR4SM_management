@@ -558,8 +558,8 @@ public class InSAR4SMResultService {
             }
             long total = requiredCount(stats, "totalPixelCount");
             long valid = requiredCount(stats, "validPixelCount");
-            if (values.size() != 1024 || total != 1024) {
-                throw new IOException("Expected exactly 1024 grid points.");
+            if (total <= 0 || total != values.size()) {
+                throw new IOException("Grid-point count must be positive and match observations.");
             }
             List<Double> observed = new ArrayList<>();
             for (JsonNode value : values) {
