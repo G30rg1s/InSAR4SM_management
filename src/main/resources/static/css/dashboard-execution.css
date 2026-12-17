@@ -37,3 +37,21 @@
 #execution #exec-retry:not(:disabled) { background: #17677b; color: #fff; border-color: #17677b; }
 #execution #exec-retry:not(:disabled):hover { background: #11586a; }
 #execution #exec-restart-image { max-width: 100%; }
+
+/* Parallel execution summary (dashboard-execution.html). */
+#execution .exec-active-operations {
+    min-width: 0;
+    margin: 12px 0;
+    padding: 12px;
+    border: 1px solid var(--control-border, #bfcdd7);
+    border-radius: 6px;
+}
+#execution .exec-active-operations h3 { margin: 0 0 8px; font-size: 1rem; }
+#execution .exec-active-operations #exec-running-aoi {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    line-height: 1.6;
+}
+#execution #exec-job-counts { overflow-wrap: anywhere; }
+#execution #exec-job-meter, #execution #exec-progress-meter { max-width: 100%; }

@@ -57,6 +57,12 @@ public class InSAR4SMExecutionRepository {
                 """);
 
         db.execute("""
+                ALTER TABLE execution_jobs
+                    ADD COLUMN IF NOT EXISTS parallel_workers integer
+                    NOT NULL DEFAULT 1 CHECK (parallel_workers >= 1)
+                """);
+
+        db.execute("""
                 CREATE TABLE IF NOT EXISTS aoi_executions (
                     job_id uuid REFERENCES execution_jobs(id),
                     aoi_id bigint NOT NULL,
@@ -187,9 +193,10 @@ public class InSAR4SMExecutionRepository {
                 )
                 """);
         db.execute("""
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_execution_one_open_batch
-                ON execution_batches(job_id) WHERE status <> 'CLEANED'
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_execution_open_batch_seed
+                ON execution_batches(job_id,seed_aoi_id) WHERE status <> 'CLEANED'
                 """);
+        db.execute("DROP INDEX IF EXISTS idx_execution_one_open_batch");
         db.execute("""
                 DO $$ BEGIN
                     IF to_regclass('aois') IS NOT NULL THEN
@@ -315,12 +322,13 @@ public class InSAR4SMExecutionRepository {
                     date_mode,
                     fixed_date,
                     minimum_dry,
+                    parallel_workers,
                     image_id,
                     status,
                     created_at,
                     updated_at
                 )
-                VALUES (?,?,?,?,?,?,?,'QUEUED',now(),now())
+                VALUES (?,?,?,?,?,?,?,?,'QUEUED',now(),now())
                 """,
                 id,
                 scope.name(),
@@ -328,6 +336,7 @@ public class InSAR4SMExecutionRepository {
                 c.getTargetDateMode().name(),
                 c.getTargetDate(),
                 c.getMinimumDryAcquisitions(),
+                c.getParallelWorkers(),
                 image
         );
 
@@ -456,6 +465,8 @@ public class InSAR4SMExecutionRepository {
                         r.getString("mission")
                 )
         );
+
+        c.setParallelWorkers(r.getInt("parallel_workers"));
 
         return new InSAR4SMExecutionJob(
                 r.getObject("id", UUID.class),
@@ -1185,11 +1196,32 @@ public class InSAR4SMExecutionRepository {
     @Transactional
     public BatchRecord createBatch(UUID batchId, UUID jobId, long seedAoiId,
                                    LocalDate targetDate, String footprintWkt) {
+        return createBatchInternal(batchId, jobId, seedAoiId, targetDate, footprintWkt, false);
+    }
+
+    @Transactional
+    public BatchRecord createPredictiveBatch(UUID batchId, UUID jobId, long seedAoiId,
+                                             LocalDate targetDate, String footprintWkt) {
+        return createBatchInternal(batchId, jobId, seedAoiId, targetDate, footprintWkt, true);
+    }
+
+    private BatchRecord createBatchInternal(UUID batchId, UUID jobId, long seedAoiId,
+                                           LocalDate targetDate, String footprintWkt, boolean predictive) {
         Objects.requireNonNull(batchId);
         Objects.requireNonNull(jobId);
         Objects.requireNonNull(targetDate);
         if (seedAoiId <= 0 || footprintWkt == null || footprintWkt.isBlank()) {
             throw new IllegalArgumentException("Invalid batch seed or footprint.");
+        }
+        // Serialize batch creation for this job, including concurrent predictive requests.
+        if (db.query("SELECT id FROM execution_jobs WHERE id=? FOR UPDATE",
+                (r, row) -> r.getObject(1, UUID.class), jobId).isEmpty()) {
+            throw new IllegalArgumentException("Unknown execution job.");
+        }
+        var open = findOpenBatches(jobId);
+        if ((!predictive && !open.isEmpty()) || (predictive && (open.size() != 1
+                || !java.util.Set.of("READY", "PROCESSING").contains(open.getFirst().status())))) {
+            throw new IllegalStateException("Batch creation is not permitted in the current state.");
         }
         int inserted = db.update("""
                 INSERT INTO execution_batches(batch_id,job_id,seed_aoi_id,
@@ -1204,18 +1236,23 @@ public class InSAR4SMExecutionRepository {
                   AND ST_Covers(f.geom,a.geometry)
                 """, batchId,targetDate,footprintWkt,jobId,seedAoiId);
         if (inserted != 1) throw new IllegalStateException("Invalid batch footprint or seed.");
-        return findOpenBatch(jobId).orElseThrow();
+        return findOpenBatches(jobId).stream().filter(b -> b.batchId().equals(batchId)).findFirst().orElseThrow();
     }
 
     public Optional<BatchRecord> findOpenBatch(UUID jobId) {
+        return findOpenBatches(jobId).stream().findFirst();
+    }
+
+    public List<BatchRecord> findOpenBatches(UUID jobId) {
         return db.query("""
                 SELECT *, ST_AsText(footprint) footprint_wkt
                 FROM execution_batches WHERE job_id=? AND status <> 'CLEANED'
+                ORDER BY created_at,batch_id
                 """, (r,row) -> new BatchRecord(r.getObject("batch_id",UUID.class),
                         r.getObject("job_id",UUID.class),r.getLong("seed_aoi_id"),
                         r.getObject("target_date",LocalDate.class),r.getString("footprint_wkt"),
                         r.getString("status"),instant(r,"created_at"),instant(r,"updated_at")),
-                jobId).stream().findFirst();
+                jobId);
     }
 
     public void updateBatchStatus(UUID jobId, UUID batchId,

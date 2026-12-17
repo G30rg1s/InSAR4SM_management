@@ -1,6 +1,7 @@
 package InSAR4SMCore.InSAR4SMExecution.Communication;
 
 import InSAR4SMCore.InSAR4SMStorage.InSAR4SMStorageService;
+import InSAR4SMCore.InSAR4SMExecution.Resources.InSAR4SMResourceConfiguration;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.model.Bind;
@@ -104,12 +105,13 @@ public class InSAR4SMContainerService {
     private final InSAR4SMContainerConfiguration configuration;
 
     private final InSAR4SMStorageService storageService;
+    private final InSAR4SMResourceConfiguration resourceConfiguration;
 
     // A small emergency reserve protects management database/log writes.
     // The recommended installation space (5 GB) remains advisory only.
     private final long emergencyReserveBytes;
 
-    // One Individual scientific worker. Preserve a storage stop reason
+    // Shared storage interruption across scientific workers. Preserve a storage stop reason
     // even if free space recovers before the Java worker sees the outcome.
     private final AtomicReference<String> storageInterruption =
             new AtomicReference<>();
@@ -131,6 +133,7 @@ public class InSAR4SMContainerService {
             DockerClient dockerClient,
             InSAR4SMContainerConfiguration configuration,
             InSAR4SMStorageService storageService,
+            InSAR4SMResourceConfiguration resourceConfiguration,
             @Value("${insar4sm.storage.emergency-reserve-bytes:67108864}")
             long emergencyReserveBytes) {
 
@@ -141,6 +144,7 @@ public class InSAR4SMContainerService {
         this.dockerClient = dockerClient;
         this.configuration = configuration;
         this.storageService = storageService;
+        this.resourceConfiguration = Objects.requireNonNull(resourceConfiguration);
         this.emergencyReserveBytes = emergencyReserveBytes;
     }
 
@@ -167,6 +171,9 @@ public class InSAR4SMContainerService {
      * monitor and after verifying that no scientific containers remain.
      */
     public void resetStorageInterruption() {
+        if (!activeExecutions.isEmpty()) {
+            throw new IllegalStateException("Cannot reset storage interruption while executions are active.");
+        }
         storageBlockReason().ifPresent(reason -> {
             throw new IllegalStateException(reason);
         });
@@ -195,7 +202,7 @@ public class InSAR4SMContainerService {
         execution.storageMonitoring = true;
         monitor.scheduleWithFixedDelay(() -> {
             if (!execution.storageMonitoring || execution.cancellationRequested) return;
-            var problem = storageBlockReason();
+            var problem = storageInterruptionReason().or(this::storageBlockReason);
             if (problem.isEmpty() || !execution.storageMonitoring || execution.cancellationRequested) return;
 
             // Do not set user cancellation or delete data. Gracefully stop
@@ -445,6 +452,18 @@ public class InSAR4SMContainerService {
                                             )
                                     )
                             );
+
+            // Processing workers use one logical CPU quota; acquisition has its own budget.
+            boolean processingWorker = OFFLINE_OPERATIONS.contains(operation);
+            long memoryLimit = processingWorker
+                    ? resourceConfiguration.getWorkerMemoryBudgetBytes()
+                    : resourceConfiguration.getAcquisitionMemoryReserveBytes();
+            double cpuLimit = processingWorker
+                    ? 1.0 : resourceConfiguration.getAcquisitionCpuReserve();
+            hostConfig.withMemory(memoryLimit)
+                    .withMemorySwap(memoryLimit)
+                    .withCpuPeriod(100000L)
+                    .withCpuQuota(Math.max(1000L, Math.round(cpuLimit * 100000L)));
 
             if (OFFLINE_OPERATIONS.contains(operation)) {
                 hostConfig.withNetworkMode("none");

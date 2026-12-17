@@ -123,49 +123,85 @@ public class InSAR4SMDataBatchService {
             InSAR4SMDataBatch batch, BatchInputs inputs, String executionId,
             long aoiId, String aoiCode, String pinnedImageId, Consumer<String> logConsumer) {
         synchronized (batch) {
-            validateActiveBatch(batch, inputs);
-            if (aoiId <= 0) throw new IllegalArgumentException("Invalid AOI ID.");
-            UUID id = inputs.batchId();
-            PythonEvent dem = requireCompleted(demService.assessBatchCoverage(executionId, id, aoiCode,
-                    inputs.marginMeters(), pinnedImageId, logConsumer), "dem-batch-coverage", id, aoiCode);
-            PythonEvent era5 = requireCompleted(era5Service.assessBatchCoverage(executionId, id, aoiCode,
-                    inputs.start(), inputs.era5End(), pinnedImageId, logConsumer), "era5-batch-coverage", id, aoiCode);
-            PythonEvent sar = requireCompleted(sarService.assessBatchCoverage(executionId, id, aoiCode,
-                    inputs.start(), inputs.end(), inputs.marginMeters(), inputs.minimumTotalAcquisitions(),
-                    inputs.chipFiles(), pinnedImageId, logConsumer), "nisar-batch-coverage", id, aoiCode);
-            CoverageAssessment assessment = new CoverageAssessment(coverage(dem), coverage(era5),
-                    coverage(sar), dem, era5, sar);
-            if (assessment.fullyCovered()) batch.markFullyCovered(aoiId);
-            else batch.removeCandidate(aoiId);
-            return assessment;
+            return assessBatchCoverageInternal(batch, inputs, executionId, aoiId, aoiCode, pinnedImageId, logConsumer);
         }
+    }
+
+    public CoverageAssessment assessBatchCoverageReserved(
+            InSAR4SMDataBatch batch, BatchInputs inputs, String executionId,
+            long aoiId, String aoiCode, String pinnedImageId, Consumer<String> logConsumer) {
+        synchronized (batch) {
+            validateActiveBatch(batch, inputs);
+            if (!batch.getActiveAoiIds().contains(aoiId)) {
+                throw new IllegalStateException("AOI must be reserved for the entire worker lifetime.");
+            }
+        }
+        return assessBatchCoverageInternal(batch, inputs, executionId, aoiId, aoiCode, pinnedImageId, logConsumer);
+    }
+
+    private CoverageAssessment assessBatchCoverageInternal(
+            InSAR4SMDataBatch batch, BatchInputs inputs, String executionId,
+            long aoiId, String aoiCode, String pinnedImageId, Consumer<String> logConsumer) {
+        validateActiveBatch(batch, inputs);
+        if (aoiId <= 0) throw new IllegalArgumentException("Invalid AOI ID.");
+        UUID id = inputs.batchId();
+        PythonEvent dem = requireCompleted(demService.assessBatchCoverage(executionId, id, aoiCode,
+                inputs.marginMeters(), pinnedImageId, logConsumer), "dem-batch-coverage", id, aoiCode);
+        PythonEvent era5 = requireCompleted(era5Service.assessBatchCoverage(executionId, id, aoiCode,
+                inputs.start(), inputs.era5End(), pinnedImageId, logConsumer), "era5-batch-coverage", id, aoiCode);
+        PythonEvent sar = requireCompleted(sarService.assessBatchCoverage(executionId, id, aoiCode,
+                inputs.start(), inputs.end(), inputs.marginMeters(), inputs.minimumTotalAcquisitions(),
+                inputs.chipFiles(), pinnedImageId, logConsumer), "nisar-batch-coverage", id, aoiCode);
+        CoverageAssessment assessment = new CoverageAssessment(coverage(dem), coverage(era5),
+                coverage(sar), dem, era5, sar);
+        if (assessment.fullyCovered()) batch.markFullyCovered(aoiId);
+        else batch.removeCandidate(aoiId);
+        return assessment;
     }
 
     public LocalInputs prepareFromBatch(
             InSAR4SMDataBatch batch, BatchInputs inputs, String executionId,
             long aoiId, String aoiCode, String pinnedImageId, Consumer<String> logConsumer) {
         synchronized (batch) {
-            validateActiveBatch(batch, inputs);
-            CoverageAssessment assessment = assessBatchCoverage(batch, inputs, executionId,
-                    aoiId, aoiCode, pinnedImageId, logConsumer);
-            if (!assessment.fullyCovered()) {
-                throw new IllegalStateException("AOI is not fully covered by the active batch.");
-            }
-            UUID id = inputs.batchId();
-            PythonEvent dem = requireCompleted(demService.executeFromBatch(executionId, id, aoiCode,
-                    inputs.marginMeters(), pinnedImageId, logConsumer), "dem-batch-local", id, aoiCode);
-            String demFile = dem.payload().path("path").asText("");
-            if (!demService.getBatchDemFilePath(id).equals(demFile)) {
-                throw new IllegalStateException("Unexpected batch DEM path.");
-            }
-            PythonEvent era5 = requireCompleted(era5Service.executeFromBatch(executionId, id, aoiCode,
-                    inputs.start(), inputs.era5End(), pinnedImageId, logConsumer), "era5-batch-local", id, aoiCode);
-            PythonEvent sar = requireCompleted(sarService.executeFromBatch(executionId, id, aoiCode,
-                    inputs.start(), inputs.end(), inputs.marginMeters(), inputs.minimumTotalAcquisitions(),
-                    inputs.chipFiles(), demFile, pinnedImageId, logConsumer), "nisar-batch-local", id, aoiCode);
-            batch.markProcessing();
-            return new LocalInputs(dem, era5, sar);
+            return prepareFromBatchInternal(batch, inputs, executionId, aoiId, aoiCode, pinnedImageId, logConsumer);
         }
+    }
+
+    public LocalInputs prepareFromBatchReserved(
+            InSAR4SMDataBatch batch, BatchInputs inputs, String executionId,
+            long aoiId, String aoiCode, String pinnedImageId, Consumer<String> logConsumer) {
+        synchronized (batch) {
+            validateActiveBatch(batch, inputs);
+            if (!batch.getActiveAoiIds().contains(aoiId)) {
+                throw new IllegalStateException("AOI must be reserved for the entire worker lifetime.");
+            }
+        }
+        return prepareFromBatchInternal(batch, inputs, executionId, aoiId, aoiCode, pinnedImageId, logConsumer);
+    }
+
+    private LocalInputs prepareFromBatchInternal(
+            InSAR4SMDataBatch batch, BatchInputs inputs, String executionId,
+            long aoiId, String aoiCode, String pinnedImageId, Consumer<String> logConsumer) {
+        validateActiveBatch(batch, inputs);
+        CoverageAssessment assessment = assessBatchCoverageInternal(batch, inputs, executionId,
+                aoiId, aoiCode, pinnedImageId, logConsumer);
+        if (!assessment.fullyCovered()) {
+            throw new IllegalStateException("AOI is not fully covered by the active batch.");
+        }
+        UUID id = inputs.batchId();
+        PythonEvent dem = requireCompleted(demService.executeFromBatch(executionId, id, aoiCode,
+                inputs.marginMeters(), pinnedImageId, logConsumer), "dem-batch-local", id, aoiCode);
+        String demFile = dem.payload().path("path").asText("");
+        if (!demService.getBatchDemFilePath(id).equals(demFile)) {
+            throw new IllegalStateException("Unexpected batch DEM path.");
+        }
+        PythonEvent era5 = requireCompleted(era5Service.executeFromBatch(executionId, id, aoiCode,
+                inputs.start(), inputs.era5End(), pinnedImageId, logConsumer), "era5-batch-local", id, aoiCode);
+        PythonEvent sar = requireCompleted(sarService.executeFromBatch(executionId, id, aoiCode,
+                inputs.start(), inputs.end(), inputs.marginMeters(), inputs.minimumTotalAcquisitions(),
+                inputs.chipFiles(), demFile, pinnedImageId, logConsumer), "nisar-batch-local", id, aoiCode);
+        batch.markProcessing();
+        return new LocalInputs(dem, era5, sar);
     }
 
     private void validateActiveBatch(InSAR4SMDataBatch batch, BatchInputs inputs) {

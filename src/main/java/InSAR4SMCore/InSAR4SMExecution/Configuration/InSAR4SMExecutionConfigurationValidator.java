@@ -31,6 +31,10 @@ public class InSAR4SMExecutionConfigurationValidator {
 
         validateSatelliteMission(configuration, errors);
 
+        if (configuration.getParallelWorkers() < 1) {
+            errors.add("Parallel workers must be at least 1.");
+        }
+
         return List.copyOf(errors);
     }
 
@@ -106,6 +110,23 @@ public class InSAR4SMExecutionConfigurationValidator {
 
             errors.add("Only NISAR is supported.");
         }
+    }
+
+    /** Validate a new execution against a freshly measured worker limit. */
+    public List<String> validateForStart(
+            InSAR4SMExecutionConfiguration configuration,
+            int maximumWorkers) {
+
+        List<String> errors = new ArrayList<>(validate(configuration));
+
+        if (maximumWorkers <= 0) {
+            errors.add("Insufficient resources to start execution.");
+        } else if (configuration != null
+                && configuration.getParallelWorkers() > maximumWorkers) {
+            errors.add("Selected parallel workers exceed the available maximum.");
+        }
+
+        return List.copyOf(errors);
     }
 
     public boolean isValid(
