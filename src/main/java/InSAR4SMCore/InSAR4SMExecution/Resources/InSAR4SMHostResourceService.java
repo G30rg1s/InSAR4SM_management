@@ -1,6 +1,10 @@
 package InSAR4SMCore.InSAR4SMExecution.Resources;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.module.SimpleModule;
+import com.fasterxml.jackson.core.JsonParser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -21,7 +25,15 @@ public class InSAR4SMHostResourceService {
     private static final int MAX_SNAPSHOT_BYTES = 1024 * 1024;
     private final Path snapshotPath;
     private final InSAR4SMResourceConfiguration configuration;
-    private final ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+    private final ObjectMapper mapper = new ObjectMapper().findAndRegisterModules()
+            .registerModule(new SimpleModule().addDeserializer(Instant.class,
+                    new JsonDeserializer<Instant>() {
+                        @Override
+                        public Instant deserialize(JsonParser parser, DeserializationContext context)
+                                throws IOException {
+                            return Instant.parse(parser.getText());
+                        }
+                    }));
 
     public InSAR4SMHostResourceService(
             InSAR4SMResourceConfiguration configuration,
