@@ -23,6 +23,8 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -44,6 +46,7 @@ public class InSAR4SMAOISchedulingService {
     private final double expansionMeters;
     private final long intervalNanos;
     private final Map<UUID, ActiveBatch> active = new HashMap<>();
+    private final Map<UUID, ActiveBatch> predictive = new HashMap<>();
     private final Map<UUID, Long> preferredSeeds = new HashMap<>();
     private Long lastCleanupNanos;
 
@@ -96,8 +99,14 @@ public class InSAR4SMAOISchedulingService {
         boolean seedFinished;
         boolean seedInsufficient;
         boolean exhausted;
-        Blocked blocked;
-        Selection outstanding;
+        // Only outcomes acknowledged by the scheduler may enter a checkpoint's
+        // processed set. Other workers can be between result commit and AOI update.
+        final Set<Long> committed = new HashSet<>();
+        final Map<Long, Blocked> blocked = new LinkedHashMap<>();
+        final Map<Long, Selection> outstanding = new LinkedHashMap<>();
+        boolean groupOpen;
+        boolean preparing;
+        boolean reconciliationRequired;
 
         ActiveBatch(InSAR4SMDataBatch batch, String batchAoiFile) {
             this.batch = batch;
@@ -136,16 +145,24 @@ public class InSAR4SMAOISchedulingService {
                     }
                 }
                 if (state != null) {
-                    if (state.outstanding != null) {
-                        var current = requireAoi(jobId, state.outstanding.aoi().aoiId());
+                    requireReconciled(state);
+                    if (state.groupOpen) {
+                        throw new IllegalStateException("Previous AOI group has not been drained.");
+                    }
+                    if (!state.outstanding.isEmpty()) {
+                        if (state.outstanding.size() != 1) {
+                            throw new IllegalStateException("Outstanding AOI group requires reconciliation.");
+                        }
+                        var selected = state.outstanding.values().iterator().next();
+                        var current = requireAoi(jobId, selected.aoi().aoiId());
                         if (!pending(current)) {
                             throw new IllegalStateException("Outstanding AOI requires reconciliation.");
                         }
                         saveCheckpoint(state);
-                        return Optional.of(state.outstanding);
+                        return Optional.of(selected);
                     }
-                    if (state.blocked != null) {
-                        var blocked = state.blocked;
+                    if (!state.blocked.isEmpty()) {
+                        var blocked = state.blocked.values().iterator().next();
                         var current = requireAoi(jobId, blocked.aoiId());
                         if (!pending(current)) {
                             throw retained(state, blocked.outcome(),
@@ -217,6 +234,156 @@ public class InSAR4SMAOISchedulingService {
         }
     }
 
+    /** Reserve only a seed outside the current footprint. The coordinator must
+     * finish screening current candidates before calling this method. */
+    public synchronized Optional<Selection> reservePredictive(UUID jobId) throws IOException {
+        ActiveBatch current = active.get(jobId);
+        if (current == null || !current.seedFinished || !current.batch.isReady()
+                || current.seedInsufficient || !current.blocked.isEmpty()
+                || predictive.containsKey(jobId)) return Optional.empty();
+        requireReconciled(current);
+        if (repository.findOpenBatches(jobId).size() != 1) return Optional.empty();
+        var candidate = repository.nextOutsideBatch(jobId, current.batch.getBatchId());
+        if (candidate.isEmpty()) return Optional.empty();
+        var aoi = candidate.orElseThrow();
+        if (current.outstanding.containsKey(aoi.aoiId()) || current.attempted.contains(aoi.aoiId()))
+            return Optional.empty();
+        LocalDate date = aoi.targetDate() == null ? current.batch.getTargetDate() : aoi.targetDate();
+        var batch = new InSAR4SMDataBatch(jobId, aoi.aoiId(), aoi.aoiCode(), date);
+        repository.createPredictiveBatch(batch.getBatchId(), jobId, aoi.aoiId(), date,
+                repository.createBatchFootprint(aoi.aoiId(), expansionMeters));
+        var state = new ActiveBatch(batch, writeFootprint(batch));
+        predictive.put(jobId, state);
+        var selection = select(state, aoi, true);
+        state.preparing = true;
+        return Optional.of(selection);
+    }
+
+    /** Call only after the predictive task has stopped using its files. Preparation
+     * is not a committed AOI result. Failed preparation is retained for seed retry. */
+    public synchronized void recordPredictivePreparation(Selection selection, BatchExecution execution) {
+        var state = predictive.get(selection.batch().getJobId());
+        if (state == null || !state.preparing || state.batch != selection.batch()
+                || state.outstanding.get(selection.aoi().aoiId()) != selection)
+            throw new IllegalStateException("Predictive reservation mismatch.");
+        var inputs = execution.inputs();
+        if (inputs != null && !inputs.batchId().equals(state.batch.getBatchId()))
+            throw new IllegalArgumentException("Predictive inputs mismatch.");
+        if (execution.outcome() == PipelineOutcome.COMPLETED) {
+            if (inputs == null || !state.batch.isReady())
+                throw new IllegalStateException("Predictive preparation not confirmed.");
+            state.inputs = inputs;
+        } else {
+            state.inputs = null;
+        }
+        state.outstanding.clear();
+        state.preparing = false;
+        try {
+            saveCheckpoint(state);
+            repository.updateBatchStatus(state.batch.getJobId(), state.batch.getBatchId(), state.batch.getStatus());
+        } catch (RuntimeException ex) {
+            state.reconciliationRequired = true;
+            throw ex;
+        }
+    }
+
+    /**
+     * Reserve at most limit AOIs from one batch for a single job coordinator.
+     * Until the seed has established reusable inputs, the group contains only
+     * that seed. Candidates still require full coverage and dry-data validation
+     * by the scientific pipeline; a spatial intersection is not sufficient.
+     *
+     * Exactly one coordinator per job may call next/nextGroup. The caller must
+     * drain all submitted tasks and record every outcome before requesting a
+     * further group. Return tasks that were never submitted via
+     * releaseUnstartedSelections, including on pause or cancellation.
+     */
+    public List<Selection> nextGroup(UUID jobId, LocalDate targetDate, int limit,
+                                     BooleanSupplier stopRequested) throws IOException {
+        if (limit < 1) throw new IllegalArgumentException("Invalid AOI worker limit.");
+        var first = next(jobId, targetDate, stopRequested);
+        if (first.isEmpty()) return List.of();
+
+        // Never invoke a job callback under the scheduler monitor.
+        boolean stop = stopRequested.getAsBoolean();
+        synchronized (this) {
+            var selection = first.orElseThrow();
+            var state = active.get(jobId);
+            if (state == null || state.groupOpen
+                    || state.outstanding.get(selection.aoi().aoiId()) != selection) {
+                throw new IllegalStateException("AOI group reservation is no longer active.");
+            }
+            requireReconciled(state);
+            state.groupOpen = true;
+            var group = new ArrayList<Selection>();
+            group.add(selection);
+            if (stop || selection.seed() || !state.seedFinished
+                    || !state.batch.isReady() || state.inputs == null) {
+                return List.copyOf(group);
+            }
+            // Existing blocked AOIs must be retried in this same batch. Do not
+            // reserve unrelated candidates while an unqueued failure remains.
+            for (var blocked : state.blocked.values()) {
+                if (state.outstanding.containsKey(blocked.aoiId())) continue;
+                if (!pending(requireAoi(jobId, blocked.aoiId()))) return List.copyOf(group);
+            }
+            for (var blocked : state.blocked.values()) {
+                if (group.size() >= limit) break;
+                if (state.outstanding.containsKey(blocked.aoiId())) continue;
+                var current = requireAoi(jobId, blocked.aoiId());
+                if (blocked.seed() || !pending(current)) break;
+                group.add(select(state, current, false));
+            }
+            while (group.size() < limit) {
+                var candidate = nextCandidate(jobId, targetDate, state);
+                if (candidate.isEmpty()) break;
+                group.add(candidate.orElseThrow());
+            }
+            return List.copyOf(group);
+        }
+    }
+
+    /**
+     * Called only with reservations that the parallel manager confirms were
+     * never submitted to a worker. A running task must report an outcome instead.
+     * The caller must first drain submitted workers. Reset paging so released
+     * candidates cannot disappear behind the previous cursor.
+     */
+    public synchronized void releaseUnstartedSelections(List<Selection> selections) {
+        Objects.requireNonNull(selections);
+        if (selections.isEmpty()) return;
+        var first = Objects.requireNonNull(selections.getFirst());
+        var state = active.get(first.batch().getJobId());
+        if (state == null || !state.groupOpen) {
+            throw new IllegalStateException("No active AOI group.");
+        }
+        requireReconciled(state);
+        var ids = new HashSet<Long>();
+        for (Selection selection : selections) {
+            Objects.requireNonNull(selection);
+            long id = selection.aoi().aoiId();
+            if (selection.batch() != state.batch || !ids.add(id)
+                    || state.outstanding.get(id) != selection
+                    || state.batch.isProcessed(id)
+                    || !pending(requireAoi(state.batch.getJobId(), id))) {
+                throw new IllegalStateException("Only unstarted pending reservations may be released.");
+            }
+        }
+        for (long id : ids) state.outstanding.remove(id);
+        state.candidates.clear();
+        state.cursor = 0;
+        state.exhausted = false;
+        saveCheckpoint(state);
+        if (state.outstanding.isEmpty()) state.groupOpen = false;
+    }
+
+    private void requireReconciled(ActiveBatch state) {
+        if (state.reconciliationRequired) {
+            throw retained(state, PipelineOutcome.FAILED,
+                    "Batch checkpoint requires reconciliation; files retained.");
+        }
+    }
+
     private long remainingInterval() {
         if (lastCleanupNanos == null || intervalNanos == 0) return 0;
         long elapsed = System.nanoTime() - lastCleanupNanos;
@@ -233,7 +400,9 @@ public class InSAR4SMAOISchedulingService {
             }
             var candidate = state.candidates.pollFirst();
             if (candidate == null) return Optional.empty();
-            if (state.attempted.contains(candidate.aoiId())) continue;
+            if (state.attempted.contains(candidate.aoiId())
+                    || state.outstanding.containsKey(candidate.aoiId())
+                    || state.blocked.containsKey(candidate.aoiId())) continue;
             var current = repository.findAoi(jobId, candidate.aoiId());
             if (current.isEmpty() || !pending(current.get())) continue;
             var aoi = current.get();
@@ -246,21 +415,32 @@ public class InSAR4SMAOISchedulingService {
     }
 
     private Selection select(ActiveBatch state, InSAR4SMAOIExecution aoi, boolean seed) {
-        state.outstanding = new Selection(aoi, state.batch, seed, state.batchAoiFile, state.inputs);
-        // Persist the in-flight selection before the worker can acquire/process.
-        // A crash between an AOI database update and recordOutcome must never
-        // silently turn an unrecorded failure into an eligible cleanup.
+        requireReconciled(state);
+        long id = aoi.aoiId();
+        if (state.attempted.contains(id) || state.outstanding.containsKey(id)) {
+            throw new IllegalStateException("AOI is already reserved or attempted in this batch.");
+        }
+        if (seed && (!state.outstanding.isEmpty() || state.seedFinished)) {
+            throw new IllegalStateException("Seed must run exclusively before the batch is ready.");
+        }
+        if (!seed && (!state.seedFinished || state.inputs == null || !state.batch.isReady())) {
+            throw new IllegalStateException("Reusable batch inputs are not ready.");
+        }
+        var selection = new Selection(aoi, state.batch, seed, state.batchAoiFile, state.inputs);
+        state.outstanding.put(id, selection);
+        // Persist each reservation before a worker can acquire/process.
         saveCheckpoint(state);
-        return state.outstanding;
+        return selection;
     }
 
     public synchronized void recordOutcome(Selection selection, BatchExecution execution) {
         Objects.requireNonNull(selection);
         Objects.requireNonNull(execution);
         ActiveBatch state = active.get(selection.batch().getJobId());
-        if (state == null || state.outstanding != selection) {
+        if (state == null || state.outstanding.get(selection.aoi().aoiId()) != selection) {
             throw new IllegalStateException("Selection is not active.");
         }
+        requireReconciled(state);
         PipelineOutcome outcome = Objects.requireNonNull(execution.outcome());
         BatchInputs inputs = execution.inputs();
         if (inputs != null && !inputs.batchId().equals(state.batch.getBatchId())) {
@@ -268,20 +448,26 @@ public class InSAR4SMAOISchedulingService {
         }
         long aoiId = selection.aoi().aoiId();
         if (outcome == PipelineOutcome.COMPLETED
-                && (!state.batch.isProcessed(aoiId) || !state.batch.isReady() || inputs == null)) {
+                && (!state.batch.isProcessed(aoiId) || !state.batch.isReady() || inputs == null
+                || requireAoi(state.batch.getJobId(), aoiId).status() != InSAR4SMExecutionStatus.COMPLETED)) {
             throw new IllegalStateException("AOI completion not confirmed by the scientific pipeline.");
         }
-        if (selection.seed() || inputs != null) state.inputs = inputs;
+        if (selection.seed()) {
+            state.inputs = inputs;
+        } else if (inputs != null && !inputs.equals(state.inputs)) {
+            throw new IllegalArgumentException("A local worker must not replace shared batch inputs.");
+        }
 
         switch (outcome) {
             case FAILED, CREDENTIALS_REQUIRED, CANCELLED -> {
                 // Preserve both the acquisition files and the blocked AOI, even
                 // when coverage has not yet been assessed.
-                state.blocked = new Blocked(aoiId, selection.seed(), outcome);
+                state.blocked.put(aoiId, new Blocked(aoiId, selection.seed(), outcome));
             }
             case COMPLETED, INSUFFICIENT_DATA -> {
-                state.blocked = null;
+                state.blocked.remove(aoiId);
                 state.attempted.add(aoiId);
+                if (outcome == PipelineOutcome.COMPLETED) state.committed.add(aoiId);
                 state.batch.removeCandidate(aoiId);
                 if (selection.seed()) {
                     state.seedFinished = true;
@@ -291,14 +477,17 @@ public class InSAR4SMAOISchedulingService {
         }
         // Persist scheduler inputs before advertising the new batch status.
         // On I/O failure the job must stop rather than clean or start another batch.
-        state.outstanding = null;
+        state.outstanding.remove(aoiId);
         try {
             saveCheckpoint(state);
             repository.updateBatchStatus(state.batch.getJobId(), state.batch.getBatchId(), state.batch.getStatus());
         } catch (RuntimeException exception) {
-            state.outstanding = selection;
+            // Fail closed after a checkpoint/DB publication error. A restart
+            // must reconcile durable state; never make cleanup eligible in RAM.
+            state.reconciliationRequired = true;
             throw exception;
         }
+        if (state.outstanding.isEmpty()) state.groupOpen = false;
     }
 
     public boolean shouldDefer(Selection selection, PipelineOutcome outcome) {
@@ -320,10 +509,12 @@ public class InSAR4SMAOISchedulingService {
 
     private boolean canClose(ActiveBatch state) {
         var status = state.batch.getStatus();
-        return state.outstanding == null && state.blocked == null && state.seedFinished
+        return !state.reconciliationRequired && !state.groupOpen
+                && state.outstanding.isEmpty() && state.blocked.isEmpty() && state.seedFinished
                 && !state.seedInsufficient && state.exhausted && state.candidates.isEmpty()
-                && state.batch.isProcessed(state.batch.getInitialAoiId())
-                && !state.batch.hasPendingCoveredAois()
+                && state.committed.contains(state.batch.getInitialAoiId())
+                && state.committed.equals(state.batch.getProcessedAoiIds())
+                && !state.batch.hasPendingCoveredAois() && !state.batch.hasActiveAois()
                 && (status == InSAR4SMDataBatch.Status.READY
                 || status == InSAR4SMDataBatch.Status.PROCESSING
                 || status == InSAR4SMDataBatch.Status.CLEANUP_PENDING
@@ -333,6 +524,12 @@ public class InSAR4SMAOISchedulingService {
     private void closeBatch(UUID jobId, ActiveBatch state) {
         if (!canClose(state)) {
             throw retained(state, PipelineOutcome.FAILED, "Batch is not eligible for automatic cleanup.");
+        }
+        var successor = predictive.get(jobId);
+        if (successor != null) {
+            requireReconciled(successor);
+            if (successor.preparing || successor.batch.hasActiveAois())
+                throw new IllegalStateException("Predictive preparation must drain before promotion.");
         }
         UUID id = state.batch.getBatchId();
         if (!state.batch.isCleaned()) {
@@ -345,6 +542,10 @@ public class InSAR4SMAOISchedulingService {
         }
         repository.updateBatchStatus(jobId, id, InSAR4SMDataBatch.Status.CLEANED);
         active.remove(jobId, state);
+        if (successor != null) {
+            predictive.remove(jobId, successor);
+            active.put(jobId, successor);
+        }
         lastCleanupNanos = System.nanoTime();
     }
 
@@ -363,7 +564,7 @@ public class InSAR4SMAOISchedulingService {
      */
     private void saveCheckpoint(ActiveBatch state) {
         var p = new Properties();
-        p.setProperty("version", "1");
+        p.setProperty("version", "2");
         p.setProperty("batch", state.batch.getBatchId().toString());
         p.setProperty("job", state.batch.getJobId().toString());
         p.setProperty("target", state.batch.getTargetDate().toString());
@@ -372,14 +573,12 @@ public class InSAR4SMAOISchedulingService {
         p.setProperty("seedInsufficient", Boolean.toString(state.seedInsufficient));
         p.setProperty("exhausted", Boolean.toString(state.exhausted && state.candidates.isEmpty()));
         p.setProperty("attempted", encodeIds(state.attempted));
-        p.setProperty("processed", encodeIds(state.batch.getProcessedAoiIds()));
-        if (state.blocked != null) {
-            p.setProperty("blocked", Long.toString(state.blocked.aoiId()));
-            p.setProperty("blockedOutcome", state.blocked.outcome().name());
+        p.setProperty("processed", encodeIds(state.committed));
+        p.setProperty("blocked", encodeIds(state.blocked.keySet()));
+        for (Blocked blocked : state.blocked.values()) {
+            p.setProperty("blockedOutcome." + blocked.aoiId(), blocked.outcome().name());
         }
-        if (state.outstanding != null) {
-            p.setProperty("inFlight", Long.toString(state.outstanding.aoi().aoiId()));
-        }
+        p.setProperty("inFlight", encodeIds(state.outstanding.keySet()));
         if (state.inputs != null && state.batch.isReady()) {
             var in = state.inputs;
             p.setProperty("input.start", in.start().toString());
@@ -401,7 +600,11 @@ public class InSAR4SMAOISchedulingService {
             }
             Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException exception) {
+            state.reconciliationRequired = true;
             throw new UncheckedIOException("Could not save batch scheduling checkpoint.", exception);
+        } catch (RuntimeException exception) {
+            state.reconciliationRequired = true;
+            throw exception;
         } finally {
             if (temporary != null) {
                 try { Files.deleteIfExists(temporary); } catch (IOException ignored) { }
@@ -431,7 +634,8 @@ public class InSAR4SMAOISchedulingService {
         }
         var p = new Properties();
         try (var in = Files.newInputStream(file)) { p.load(in); }
-        if (!"1".equals(p.getProperty("version"))
+        String version = required(p, "version");
+        if ((!version.equals("1") && !version.equals("2"))
                 || !record.batchId().toString().equals(p.getProperty("batch"))
                 || !record.jobId().toString().equals(p.getProperty("job"))
                 || !record.targetDate().toString().equals(p.getProperty("target"))
@@ -447,6 +651,7 @@ public class InSAR4SMAOISchedulingService {
         state.seedInsufficient = flag(p, "seedInsufficient");
         state.attempted.addAll(decodeIds(required(p, "attempted")));
         Set<Long> processed = decodeIds(required(p, "processed"));
+        state.committed.addAll(processed);
         if (state.seedFinished) {
             var expected = state.seedInsufficient ? InSAR4SMExecutionStatus.INSUFFICIENT_DATA
                     : InSAR4SMExecutionStatus.COMPLETED;
@@ -463,9 +668,13 @@ public class InSAR4SMAOISchedulingService {
         }
         for (Long aoiId : state.attempted) requireAoi(record.jobId(), aoiId);
 
-        if (p.containsKey("blocked")) {
-            long aoiId = Long.parseLong(required(p, "blocked"));
-            var outcome = PipelineOutcome.valueOf(required(p, "blockedOutcome"));
+        // Original single-AOI checkpoints (v1) remain resumable.
+        boolean legacy = version.equals("1");
+        Set<Long> blockedIds = decodeIds(legacy ? p.getProperty("blocked", "") : required(p, "blocked"));
+        Set<Long> inFlightIds = decodeIds(legacy ? p.getProperty("inFlight", "") : required(p, "inFlight"));
+        for (long aoiId : blockedIds.stream().sorted().toList()) {
+            var outcome = PipelineOutcome.valueOf(required(p,
+                    legacy ? "blockedOutcome" : "blockedOutcome." + aoiId));
             requireAoi(record.jobId(), aoiId);
             if (state.attempted.contains(aoiId)
                     || (outcome != PipelineOutcome.FAILED && outcome != PipelineOutcome.CANCELLED
@@ -473,24 +682,22 @@ public class InSAR4SMAOISchedulingService {
                     || (aoiId == seed.aoiId()) == state.seedFinished) {
                 throw new IOException("Invalid blocked AOI checkpoint.");
             }
-            state.blocked = new Blocked(aoiId, aoiId == seed.aoiId(), outcome);
+            state.blocked.put(aoiId, new Blocked(aoiId, aoiId == seed.aoiId(), outcome));
         }
 
-        if (p.containsKey("inFlight")) {
-            long aoiId = Long.parseLong(required(p, "inFlight"));
+        for (long aoiId : inFlightIds.stream().sorted().toList()) {
             var aoi = requireAoi(record.jobId(), aoiId);
             boolean isSeed = aoiId == seed.aoiId();
-            if (state.attempted.contains(aoiId) || isSeed == state.seedFinished
-                    || !pending(aoi)
-                    || (state.blocked != null && state.blocked.aoiId() != aoiId)) {
+            if (state.attempted.contains(aoiId) || isSeed == state.seedFinished || !pending(aoi)
+                    || (legacy && !state.blocked.isEmpty() && !state.blocked.containsKey(aoiId))) {
                 throw new IOException("In-flight AOI requires reconciliation before resuming.");
             }
-            if (state.blocked == null) {
-                state.blocked = new Blocked(aoiId, isSeed, PipelineOutcome.CANCELLED);
-            }
+            // No old worker ownership survives an application restart. The
+            // execution service must first recover interrupted DB rows.
+            state.blocked.putIfAbsent(aoiId, new Blocked(aoiId, isSeed, PipelineOutcome.CANCELLED));
         }
 
-        if (state.seedFinished && p.containsKey("input.start")) {
+        if (p.containsKey("input.start")) {
             if (status != InSAR4SMDataBatch.Status.READY
                     && status != InSAR4SMDataBatch.Status.PROCESSING
                     && status != InSAR4SMDataBatch.Status.CLEANUP_PENDING) {

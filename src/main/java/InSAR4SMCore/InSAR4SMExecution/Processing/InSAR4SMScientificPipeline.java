@@ -49,9 +49,17 @@ public class InSAR4SMScientificPipeline implements ScientificPipeline {
     private final int extensionDays;
     private final int marginMeters;
     private final LocalDate nisarFloor;
-    private final ConcurrentMap<UUID, ActiveRun> active = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, ActiveRun> active = new ConcurrentHashMap<>();
 
     private static final class ActiveRun {
+        final UUID jobId;
+        final boolean reserved;
+        final boolean preparationOnly;
+        ActiveRun(UUID jobId, boolean reserved, boolean preparationOnly) {
+            this.jobId = jobId;
+            this.reserved = reserved;
+            this.preparationOnly = preparationOnly;
+        }
         volatile boolean cancelled;
         volatile String containerExecutionId;
         volatile PipelineOutcome blockedOutcome;
@@ -100,8 +108,9 @@ public class InSAR4SMScientificPipeline implements ScientificPipeline {
     }
 
     @Override public void cancel(UUID jobId) {
-        ActiveRun run = active.get(jobId);
-        if (run != null) run.cancelled = true;
+        active.values().forEach(run -> {
+            if (run.jobId.equals(jobId)) run.cancelled = true;
+        });
     }
 
     public record BatchExecution(PipelineOutcome outcome, BatchInputs inputs) {}
@@ -117,26 +126,61 @@ public class InSAR4SMScientificPipeline implements ScientificPipeline {
                 || !context.aoiCode().equals(batch.getInitialAoiCode())) {
             throw new IllegalArgumentException("Seed AOI mismatch.");
         }
-        return executeBatch(context, batch, batchAoiFile, null);
+        return executeBatch(context, batch, batchAoiFile, null, false, false);
     }
 
     public BatchExecution executeLocal(PipelineContext context, InSAR4SMDataBatch batch,
                                        BatchInputs inputs) throws Exception {
-        return executeBatch(context, batch, null, Objects.requireNonNull(inputs));
+        return executeBatch(context, batch, null, Objects.requireNonNull(inputs), false, false);
+    }
+
+    public record BatchPreparation(PipelineOutcome outcome, BatchInputs inputs) {
+        public boolean eligible() { return outcome == PipelineOutcome.COMPLETED; }
+    }
+
+    private static BatchPreparation asPreparation(BatchExecution execution) {
+        return new BatchPreparation(execution.outcome(), execution.inputs());
+    }
+
+    /** Prepare the seed, including historical extension and dry assessment, without persisting results. */
+    public BatchPreparation prepareSeed(PipelineContext context, InSAR4SMDataBatch batch,
+                                      String batchAoiFile) throws Exception {
+        Objects.requireNonNull(batchAoiFile);
+        if (context.aoiId() != batch.getInitialAoiId()
+                || !context.aoiCode().equals(batch.getInitialAoiCode())) {
+            throw new IllegalArgumentException("Seed AOI mismatch.");
+        }
+        return asPreparation(executeBatch(context, batch, batchAoiFile, null, false, true));
+    }
+
+    /** Scheduler owns the AOI lease through persistence and outcome recording. */
+    public BatchExecution executeLocalReserved(PipelineContext context, InSAR4SMDataBatch batch,
+                                               BatchInputs inputs) throws Exception {
+        return executeBatch(context, batch, null, Objects.requireNonNull(inputs), true, false);
+    }
+
+    /** Screen a reserved candidate without persisting soil moisture contributions. */
+    public BatchPreparation prepareLocalReserved(PipelineContext context, InSAR4SMDataBatch batch,
+                                               BatchInputs inputs) throws Exception {
+        return asPreparation(executeBatch(context, batch, null, Objects.requireNonNull(inputs), true, true));
     }
 
     private BatchExecution executeBatch(PipelineContext context, InSAR4SMDataBatch batch,
-                                        String batchAoiFile, BatchInputs inputs) throws Exception {
+                                        String batchAoiFile, BatchInputs inputs,
+                                        boolean reserved, boolean preparationOnly) throws Exception {
         Objects.requireNonNull(batch);
         if (!batch.getJobId().equals(context.jobId())
                 || !batch.getTargetDate().equals(context.targetDate())) {
             throw new IllegalArgumentException("Batch job or target date mismatch.");
         }
         Objects.requireNonNull(context);
-        ActiveRun run = new ActiveRun();
+        if (reserved && !batch.getActiveAoiIds().contains(context.aoiId())) {
+            throw new IllegalStateException("AOI reservation required.");
+        }
+        ActiveRun run = new ActiveRun(context.jobId(), reserved, preparationOnly);
         run.inputs = inputs;
-        if (active.putIfAbsent(context.jobId(), run) != null) {
-            throw new IllegalStateException("Scientific pipeline already active for this job.");
+        if (active.putIfAbsent(context.aoiCode(), run) != null) {
+            throw new IllegalStateException("Scientific pipeline already active for this AOI.");
         }
         ScheduledExecutorService cancellation = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread thread = new Thread(r, "insar4sm-container-cancellation");
@@ -177,7 +221,7 @@ public class InSAR4SMScientificPipeline implements ScientificPipeline {
             String id = run.containerExecutionId;
             if (id != null && containers.isExecutionActive(id)) containers.cancelExecution(id);
             cancellation.shutdownNow();
-            active.remove(context.jobId(), run);
+            active.remove(context.aoiCode(), run);
         }
     }
 
@@ -226,12 +270,18 @@ public class InSAR4SMScientificPipeline implements ScientificPipeline {
                             run.inputs = acquireWithReconnect(c, run, batch, batchAoiFile, start, searchEnd);
                         }
                         CoverageAssessment coverage = invoke(c, run, newId(), operationId ->
-                                batches.assessBatchCoverage(batch, run.inputs, operationId,
-                                        c.aoiId(), code, c.imageId(), batchProgress(c, run)));
+                                run.reserved
+                                        ? batches.assessBatchCoverageReserved(batch, run.inputs, operationId,
+                                                c.aoiId(), code, c.imageId(), batchProgress(c, run))
+                                        : batches.assessBatchCoverage(batch, run.inputs, operationId,
+                                                c.aoiId(), code, c.imageId(), batchProgress(c, run)));
                         if (!coverage.fullyCovered()) return new SearchAssessment(List.of(), false);
                         LocalInputs prepared = invoke(c, run, newId(), operationId ->
-                                batches.prepareFromBatch(batch, run.inputs, operationId,
-                                        c.aoiId(), code, c.imageId(), batchProgress(c, run)));
+                                run.reserved
+                                        ? batches.prepareFromBatchReserved(batch, run.inputs, operationId,
+                                                c.aoiId(), code, c.imageId(), batchProgress(c, run))
+                                        : batches.prepareFromBatch(batch, run.inputs, operationId,
+                                                c.aoiId(), code, c.imageId(), batchProgress(c, run)));
                         JsonNode stacks = prepared.sarEvent().payload().path("stacks");
                         if (!stacks.isArray() || stacks.isEmpty()
                                 || prepared.sarEvent().payload().path("stack_count").asInt(-1) != stacks.size()) {
@@ -294,6 +344,8 @@ public class InSAR4SMScientificPipeline implements ScientificPipeline {
         if (search.isCancelled() || isCancelled(c, run)) return PipelineOutcome.CANCELLED;
         if (search.isInsufficientData()) return PipelineOutcome.INSUFFICIENT_DATA;
         if (!search.isSuccessful()) return PipelineOutcome.FAILED;
+        // Preparation success means eligibility only, never a committed AOI.
+        if (run.preparationOnly) return PipelineOutcome.COMPLETED;
         List<TrackAssessment> ranked = search.getEligibleTracks().stream()
                 .sorted(Comparator.comparingInt(TrackAssessment::getDryAcquisitionCount).reversed()
                         .thenComparing(Comparator.comparingInt(TrackAssessment::getTotalAcquisitionCount).reversed())

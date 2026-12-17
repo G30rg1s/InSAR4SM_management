@@ -59,6 +59,37 @@ public class InSAR4SMDataBatch {
     private final Set<Long> processedAoiIds =
             new LinkedHashSet<>();
 
+    // In-memory leases; durable reservations belong to the scheduler/repository.
+    private final Set<Long> activeAoiIds = new LinkedHashSet<>();
+
+    public synchronized boolean tryAcquireAoi(long aoiId) {
+        validateAoiId(aoiId);
+        ensureMutable();
+        if (!isReady() || processedAoiIds.contains(aoiId)) return false;
+        if (!activeAoiIds.add(aoiId)) return false;
+        touch();
+        return true;
+    }
+
+    public synchronized void releaseAoi(long aoiId) {
+        validateAoiId(aoiId);
+        if (activeAoiIds.remove(aoiId)) touch();
+    }
+
+    public synchronized Set<Long> getActiveAoiIds() {
+        return Set.copyOf(activeAoiIds);
+    }
+
+    public synchronized boolean hasActiveAois() {
+        return !activeAoiIds.isEmpty();
+    }
+
+    private void ensureNoActiveAois() {
+        if (hasActiveAois()) {
+            throw new IllegalStateException("Batch still has active AOI workers.");
+        }
+    }
+
     public InSAR4SMDataBatch(
             UUID jobId,
             long initialAoiId,
@@ -179,6 +210,7 @@ public class InSAR4SMDataBatch {
             Instant historicalEnd) {
 
         ensureMutable();
+        ensureNoActiveAois();
 
         Objects.requireNonNull(
                 historicalStart,
@@ -223,6 +255,7 @@ public class InSAR4SMDataBatch {
             boolean demAvailable) {
 
         ensureMutable();
+        ensureNoActiveAois();
 
         this.demAvailable = demAvailable;
 
@@ -239,6 +272,7 @@ public class InSAR4SMDataBatch {
             boolean era5Available) {
 
         ensureMutable();
+        ensureNoActiveAois();
 
         this.era5Available = era5Available;
 
@@ -255,6 +289,7 @@ public class InSAR4SMDataBatch {
             boolean sarAvailable) {
 
         ensureMutable();
+        ensureNoActiveAois();
 
         this.sarAvailable = sarAvailable;
 
@@ -285,6 +320,7 @@ public class InSAR4SMDataBatch {
     public synchronized void markAcquiring() {
 
         ensureMutable();
+        ensureNoActiveAois();
 
         status = Status.ACQUIRING;
 
@@ -505,6 +541,7 @@ public class InSAR4SMDataBatch {
     public synchronized void invalidateCoverage() {
 
         ensureMutable();
+        ensureNoActiveAois();
 
         fullyCoveredAoiIds.clear();
 
@@ -516,6 +553,8 @@ public class InSAR4SMDataBatch {
     }
 
     public synchronized void markCleanupPending() {
+
+        ensureNoActiveAois();
 
         if (status == Status.CLEANED) {
             return;
@@ -534,6 +573,8 @@ public class InSAR4SMDataBatch {
     }
 
     public synchronized void markCleaned() {
+
+        ensureNoActiveAois();
 
         if (status == Status.CLEANED) {
             return;

@@ -73,7 +73,7 @@
       </div>
       <p class="small muted">The execution service verifies provider credentials before processing. Credentials are not stored in browser storage. Re-enter them when required for resume or retry.</p>
       <div class="toolbar">
-        <button id="exec-start" class="primary" type="submit" disabled>Start execution</button>
+        <button id="exec-start" class="primary" type="submit" disabled>Execute</button>
         <button id="exec-replace" class="secondary" type="button" hidden disabled>Update credentials &amp; resume</button>
       </div>
     </form>
@@ -96,14 +96,17 @@
       </label>
     </div>
     <div class="toolbar">
-      <button id="exec-pause" class="secondary" type="button" disabled>Pause after current AOI</button>
+      <button id="exec-pause" class="secondary" type="button" disabled>Pause execution</button>
       <button id="exec-resume" class="secondary" type="button" disabled>Resume</button>
       <button id="exec-retry" class="secondary" type="button" disabled>Retry failed AOIs</button>
       <button id="exec-cancel" class="secondary" type="button" disabled>Cancel</button>
     </div>
     <p class="small muted">Retry requires provider credentials. Resume keeps the original image by default; retry normally uses the current image. Compatible retained files can be reused.</p>
     <p id="exec-job-status" role="status">No job selected.</p>
-    <p id="exec-running-aoi" class="small muted" role="status"></p>
+    <div class="exec-active-operations">
+      <h3>Active AOIs</h3>
+      <p id="exec-running-aoi" class="small muted" role="status"></p>
+    </div>
     <progress id="exec-job-meter" max="100" aria-label="Overall AOI execution progress"></progress>
     <p id="exec-job-counts" class="small muted"></p>
     <div class="table-wrap">
@@ -131,4 +134,5 @@
       </table>
     </div>
   </article>
+  <template th:replace="~{dashboard-execution-configuration :: executionConfiguration}"></template>
 </section>

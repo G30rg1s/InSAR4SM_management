@@ -55,6 +55,9 @@ public class InSAR4SMDataCleanupService {
             if (batch.isCleaned()) {
                 return new CleanupResult(id, 0, 0, 0);
             }
+            if (batch.hasActiveAois()) {
+                throw new IllegalStateException("Batch still has active AOI reservations.");
+            }
             var status = batch.getStatus();
             if (status != InSAR4SMDataBatch.Status.READY
                     && status != InSAR4SMDataBatch.Status.PROCESSING
@@ -122,8 +125,57 @@ public class InSAR4SMDataCleanupService {
                     throw new IllegalStateException("Output outside committed attempt.");
                 }
             }
-            assertContainersStopped();
-            return deleteTree(root, target);
+            // Only this AOI's batch-scoped processing workspaces establish
+            // ownership of previous attempts. Never scan/delete other jobs' results.
+            Path attemptsRoot = root.resolve("processing/batches")
+                    .resolve(batch.getBatchId().toString())
+                    .resolve(result.getAoiCode()).resolve("NISAR");
+            validateTarget(root, attemptsRoot);
+            LinkedHashSet<Path> owned = new LinkedHashSet<>();
+            owned.add(target);
+            if (Files.isDirectory(attemptsRoot, LinkOption.NOFOLLOW_LINKS)) {
+                try (Stream<Path> executions = Files.list(attemptsRoot)) {
+                    for (Path execution : executions.toList()) {
+                        String executionId = execution.getFileName().toString();
+                        if (!safeComponent(executionId)) continue;
+                        validateTarget(root, execution);
+                        try (Stream<Path> attempts = Files.list(execution)) {
+                            for (Path attempt : attempts.toList()) {
+                                String attemptId = attempt.getFileName().toString();
+                                if (!safeComponent(attemptId)) continue;
+                                validateTarget(root, attempt);
+                                owned.add(root.resolve("results").resolve(result.getAoiCode())
+                                        .resolve("NISAR").resolve(executionId).resolve(attemptId));
+                            }
+                        }
+                    }
+                } catch (IOException exception) {
+                    throw new IllegalStateException("Could not locate owned processing attempts.", exception);
+                }
+            }
+            for (Path path : owned) {
+                validateTarget(root, path);
+                assertExecutionStopped(path.getParent().getFileName().toString());
+            }
+            boolean removed = false;
+            for (Path path : owned) {
+                assertExecutionStopped(path.getParent().getFileName().toString());
+                removed |= deleteTree(root, path);
+            }
+            return removed;
+        }
+    }
+
+    private static boolean safeComponent(String value) {
+        return value.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,100}");
+    }
+
+    private void assertExecutionStopped(String executionId) {
+        if (containerService.getActiveExecutionIds().contains(executionId)
+                || !dockerClient.listContainersCmd().withShowAll(false)
+                .withLabelFilter(Map.of("insar4sm.role", "execution",
+                        "insar4sm.execution.id", executionId)).exec().isEmpty()) {
+            throw new IllegalStateException("Result execution is still active.");
         }
     }
 

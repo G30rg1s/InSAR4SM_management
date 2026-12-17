@@ -34,6 +34,8 @@ public class InSAR4SMExecutionConfiguration {
     private int minimumDryAcquisitions =
             DEFAULT_MINIMUM_DRY_ACQUISITIONS;
 
+    private int parallelWorkers = 1;
+
     public InSAR4SMExecutionConfiguration() {
     }
 
@@ -122,6 +124,17 @@ public class InSAR4SMExecutionConfiguration {
         this.minimumDryAcquisitions = minimumDryAcquisitions;
     }
 
+    public int getParallelWorkers() {
+        return parallelWorkers;
+    }
+
+    public void setParallelWorkers(int parallelWorkers) {
+        if (parallelWorkers < 1) {
+            throw new IllegalArgumentException("Parallel workers must be at least 1.");
+        }
+        this.parallelWorkers = parallelWorkers;
+    }
+
     public boolean isAutomaticHistoricalExtension() {
         return true;
     }
@@ -157,11 +170,13 @@ public class InSAR4SMExecutionConfiguration {
 
     public InSAR4SMExecutionConfiguration copy() {
 
-        return new InSAR4SMExecutionConfiguration(
+        InSAR4SMExecutionConfiguration copy = new InSAR4SMExecutionConfiguration(
                 targetDateMode,
                 targetDate,
                 minimumDryAcquisitions,
                 satelliteMission
         );
+        copy.setParallelWorkers(parallelWorkers);
+        return copy;
     }
 }

@@ -1,0 +1,46 @@
+/* Scoped to the scientific execution configuration dialog. */
+.execution-configuration-dialog {
+    box-sizing: border-box;
+    width: min(760px, calc(100vw - 32px));
+    max-height: calc(100dvh - 32px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 24px;
+    border: 1px solid #cbd5df;
+    border-radius: 14px;
+    background: #fff;
+    color: #233442;
+    box-shadow: 0 20px 70px #152b4040;
+    font: inherit;
+}
+.execution-configuration-dialog::backdrop { background: #14283b88; }
+.execution-configuration-dialog h2 { margin: 0 0 18px; font-size: 1.4rem; }
+.execution-configuration-dialog section {
+    padding: 14px 16px;
+    margin: 0 0 12px;
+    border: 1px solid #dce4eb;
+    border-radius: 9px;
+    background: #f7f9fb;
+}
+.execution-configuration-dialog h3 { margin: 0 0 10px; font-size: 1rem; color: #315773; }
+.execution-configuration-dialog p { margin: 8px 0; line-height: 1.55; overflow-wrap: anywhere; }
+.execution-configuration-dialog label { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.execution-configuration-dialog #cfg-workers { width: 100px; padding: 8px; border: 1px solid #aebfce; border-radius: 6px; font: inherit; }
+.execution-configuration-dialog #cfg-recommendation.warning { color: #94500b; background: #fff0d9; padding: 8px; border-radius: 6px; }
+.execution-configuration-dialog #cfg-applications { max-height: 150px; overflow: auto; }
+.execution-configuration-dialog #cfg-applications > div { padding: 5px 0; border-bottom: 1px solid #e0e7ed; overflow-wrap: anywhere; }
+.execution-configuration-dialog #cfg-usability > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(100px, 40%); align-items: center; gap: 12px; padding: 6px 0; }
+.execution-configuration-dialog #cfg-usability progress { width: 100%; height: 12px; accent-color: #399b72; }
+.execution-configuration-dialog #cfg-usability progress[hidden] { display: none; }
+.execution-configuration-dialog #cfg-message { font-size: .9rem; color: #536779; }
+.execution-configuration-dialog footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; padding-top: 14px; border-top: 1px solid #dce4eb; }
+.execution-configuration-dialog footer button { padding: 10px 15px; border: 1px solid #aebfce; border-radius: 7px; background: #fff; color: #233442; font: inherit; cursor: pointer; }
+.execution-configuration-dialog #cfg-start { background: #21669a; color: #fff; border-color: #21669a; }
+.execution-configuration-dialog footer button:disabled { opacity: .5; cursor: not-allowed; }
+.execution-configuration-dialog :is(button,input):focus-visible { outline: 3px solid #238cf5; outline-offset: 3px; }
+@media (max-width: 520px) {
+    .execution-configuration-dialog { padding: 14px; }
+    .execution-configuration-dialog section { padding: 12px; }
+    .execution-configuration-dialog #cfg-usability > div { grid-template-columns: 1fr; gap: 4px; }
+    .execution-configuration-dialog footer button { flex: 1 1 auto; }
+}

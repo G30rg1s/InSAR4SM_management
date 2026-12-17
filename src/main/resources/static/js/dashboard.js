@@ -513,6 +513,14 @@ function availabilityBadge(id, available, running) {
 }
 function renderAvailability(a) {
     const old = state.availability; state.availability = a;
+    const scientificStatus = $('active-scientific-status');
+    if (scientificStatus) scientificStatus.textContent =
+        a.authenticationPreflightRunning ? 'Provider authentication in progress.' :
+        a.executionRunning ? 'Scientific execution in progress. See Scientific execution for AOI details.' :
+        a.scientificContainersIdle === false ? 'Scientific containers active.' :
+        a.executionRetained ? 'Retained execution job. See Scientific execution.' :
+        a.executionRunning === false ? 'No scientific execution running.' : 'Execution status unavailable.';
+
     availabilityBadge('gisco-availability', a.giscoAvailable, a.giscoRunning);
     availabilityBadge('osm-availability', a.osmAvailable, a.osmRunning);
     availabilityBadge('grid-availability', a.gridAvailable, a.gridRunning);
@@ -670,10 +678,10 @@ function renderJobs(jobs, stages, snapshots) {
     document.querySelectorAll('[data-progress-job]').forEach(host => renderJobCard(host, state.jobs.get(host.dataset.progressJob)));
     document.querySelectorAll('[data-stage-progress]').forEach(host => renderStage(host, stages?.[host.dataset.stageProgress]));
     const active = [...state.jobs.values()].filter(job => job.state === 'RUNNING');
-    text('active-jobs-count', active.length + ' active');
+    text('active-jobs-count', active.length + ' supporting jobs');
     const list = $('active-jobs-list');
     for (const child of [...list.children]) if (!active.some(job => job.key === child.dataset.activeKey)) child.remove();
-    if (!active.length) { if (!list.children.length) { const p = document.createElement('p'); p.className = 'small muted'; p.textContent = 'No active operations.'; list.append(p); } }
+    if (!active.length) { if (!list.children.length) { const p = document.createElement('p'); p.className = 'small muted'; p.textContent = 'No active supporting operations.'; list.append(p); } }
     for (const job of active) {
         let host = [...list.children].find(child => child.dataset.activeKey === job.key);
         if (!host) { host = document.createElement('div'); host.dataset.activeKey = job.key; list.append(host); }
@@ -722,6 +730,7 @@ async function poll() {
     } catch (error) {
         console.error('Dashboard polling failed:', error);
         connected(false); state.availability = null; renderButtons();
+        if ($('active-scientific-status')) text('active-scientific-status', 'Execution status unavailable.');
     } finally {
         polling = false;
         const delay = pollAgain ? 0 : 3000; pollAgain = false;
@@ -1250,26 +1259,152 @@ document.addEventListener('DOMContentLoaded', () => {
             poll();
         }
     }
-    bind('exec-form', 'submit', event => {
-        event.preventDefault();
-        if ($('exec-start').disabled) return;
-        const aoiIds = [...state.selected];
-        const mode = $('exec-date-mode').value;
-        const target = mode === 'FIXED_DATE' ? $('exec-date').value : null;
-        if (mode === 'FIXED_DATE' && !target) { put('exec-message', 'Choose a fixed date.'); return; }
-        const minimumDryAcquisitions = Number($('exec-min').value);
-        if (!aoiIds.length || !confirm('Start NISAR execution for ' + number(aoiIds.length) + ' selected AOIs?')) return;
+    // Execution configuration: no credentials are submitted until Start.
+    let configurationGeneration = 0, configurationDraft = null, resourceAssessment = null;
+    let configurationBusy = false, configurationTimer;
+    const configurationDialog = document.createElement('dialog');
+    configurationDialog.id = 'exec-configuration-dialog';
+    configurationDialog.className = 'execution-configuration-dialog';
+    configurationDialog.innerHTML = `
+        <h2>Execution Configuration</h2>
+        <section><h3>01 System Hardware</h3><p id="cfg-hardware"></p></section>
+        <section><h3>02 Current System Activity</h3><p id="cfg-activity"></p><div id="cfg-applications"></div></section>
+        <section><h3>03 Parallel Execution Configuration</h3>
+        <label>Parallel workers <input id="cfg-workers" type="number" min="1" step="1" value="1"></label>
+        <p id="cfg-recommendation"></p></section>
+        <section><h3>04 Estimated Execution Time</h3><p id="cfg-estimate"></p></section>
+        <section><h3>05 What Else Can I Do on My Computer?</h3><div id="cfg-usability"></div></section>
+        <p id="cfg-message" role="status"></p>
+        <footer><button type="button" id="cfg-cancel">Cancel</button>
+        <button type="button" id="cfg-refresh">Refresh Resources</button>
+        <button type="button" id="cfg-start" disabled>Start Execution</button></footer>`;
+    document.body.append(configurationDialog);
+    function closeConfiguration() {
+        ++configurationGeneration;
+        clearTimeout(configurationTimer);
+        configurationDraft = null;
+        resourceAssessment = null;
+        configurationDialog.close();
+    }
+    function configurationWorkers() { return Number($('cfg-workers').value); }
+    function configurationAllowed() {
+        const w = configurationWorkers(), r = resourceAssessment?.recommendation;
+        return Boolean(configurationDraft && !configurationBusy && startReady() &&
+            Number.isInteger(w) && w >= 1 && w <= (r?.maximumWorkers ?? 0));
+    }
+    function renderConfigurationResources(data) {
+        resourceAssessment = data.assessment;
+        const {host, docker, storage} = resourceAssessment.snapshot || {};
+        const r = resourceAssessment.recommendation;
+        const describe = x => x ? number(x.logicalCpuCount) + ' logical CPUs · ' + size(x.totalMemoryBytes) + ' RAM' : 'Unavailable';
+        put('cfg-hardware', 'Host: ' + describe(host) + ' | Docker: ' + describe(docker) +
+            ' | Storage free: ' + size(storage?.availableBytes));
+        put('cfg-activity', 'Host CPU: ' + fmt(host?.cpuUsagePercent) + '% · RAM free: ' + size(host?.availableMemoryBytes) +
+            ' | Docker CPU: ' + fmt(docker?.cpuUsagePercent) + '% · RAM free: ' + size(docker?.availableMemoryBytes));
+        clear('cfg-applications');
+        for (const app of host?.applications || []) {
+            const line = document.createElement('div');
+            line.textContent = app.name + ' · CPU ' + fmt(app.cpuUsagePercent) + '% · ' + size(app.memoryBytes);
+            $('cfg-applications').append(line);
+        }
+        $('cfg-workers').max = String(r.maximumWorkers);
+        $('cfg-workers').disabled = r.maximumWorkers < 1;
+        const warning = configurationWorkers() > r.recommendedWorkers ? ' · Reduced resource headroom' : '';
+        put('cfg-recommendation', 'Recommended: ' + r.recommendedWorkers + ' · Maximum: ' + r.maximumWorkers + warning + ' · ' + r.reason);
+        $('cfg-recommendation').classList.toggle('warning', configurationWorkers() > r.recommendedWorkers);
+        clear('cfg-usability');
+        for (const item of data.usability || []) {
+            const line = document.createElement('div'), label = document.createElement('span'), bar = document.createElement('progress');
+            label.textContent = item.activity + ' · ' + (item.capacityPercent == null ? 'Unknown' : item.capacityPercent + '% · ' + item.status);
+            bar.max = 100;
+            if (item.capacityPercent != null) bar.value = item.capacityPercent;
+            else bar.hidden = true;
+            line.append(label, bar); $('cfg-usability').append(line);
+        }
+    }
+    async function refreshConfiguration(initial = false) {
+        if (!configurationDraft) return;
+        const generation = ++configurationGeneration;
+        configurationBusy = true;
+        disable('cfg-start', true);
+        put('cfg-message', 'Measuring available resources…');
+        try {
+            let data = await request('/api/execution/resources' + (initial ? '' : '?workers=' + encodeURIComponent(configurationWorkers())));
+            if (generation !== configurationGeneration) return;
+            if (initial) {
+                $('cfg-workers').value = String(Math.max(1, data.assessment.recommendation.recommendedWorkers));
+                data = await request('/api/execution/resources?workers=' + configurationWorkers());
+                if (generation !== configurationGeneration) return;
+            }
+            renderConfigurationResources(data);
+            const w = configurationWorkers();
+            if (!Number.isInteger(w) || w < 1 || w > data.assessment.recommendation.maximumWorkers) {
+                put('cfg-estimate', 'Unavailable for this worker count.');
+                put('cfg-message', 'Choose a worker count within the current resource limit.');
+                return;
+            }
+            // Scenario only: coverage has not yet been measured for the selected AOIs.
+            const assumedAoisPerBatch = Math.min(8, configurationDraft.aoiIds.length);
+            const query = new URLSearchParams({aoiCount: configurationDraft.aoiIds.length, workers: w, assumedAoisPerBatch});
+            try {
+                const e = await request('/api/execution/estimation?' + query);
+                if (generation !== configurationGeneration) return;
+                put('cfg-estimate', (e.available ? 'Acquisition: ' + duration(e.acquisitionSeconds) +
+                    ' · Processing: ' + duration(e.processingSeconds) + ' · Total with overlap: ' + duration(e.estimatedTotalSeconds) :
+                    'Not enough measured timing data.') + ' · Assumed AOIs per batch: ' + assumedAoisPerBatch + ' · ' + (e.limitation || ''));
+            } catch (error) {
+                if (generation !== configurationGeneration) return;
+                put('cfg-estimate', 'Estimate unavailable: ' + error.message);
+            }
+            put('cfg-message', 'Resource limits will be checked again by the server before execution.');
+        } catch (error) {
+            if (generation !== configurationGeneration) return;
+            resourceAssessment = null;
+            put('cfg-message', error.message);
+        } finally {
+            if (generation === configurationGeneration) {
+                configurationBusy = false;
+                disable('cfg-start', !configurationAllowed());
+            }
+        }
+    }
+    bind('cfg-cancel', 'click', closeConfiguration);
+    configurationDialog.addEventListener('cancel', event => { event.preventDefault(); closeConfiguration(); });
+    bind('cfg-refresh', 'click', () => { clearTimeout(configurationTimer); refreshConfiguration(); });
+    bind('cfg-workers', 'input', () => {
+        ++configurationGeneration;
+        configurationBusy = true;
+        disable('cfg-start', true);
+        clearTimeout(configurationTimer);
+        configurationTimer = setTimeout(() => refreshConfiguration(), 300);
+    });
+    bind('cfg-start', 'click', () => {
+        if (!configurationAllowed()) return;
+        const draft = configurationDraft, parallelWorkers = configurationWorkers();
+        closeConfiguration();
         executionAction(() => withNewCredentials(async sid => {
             const accepted = await request(jobApi, 'POST', {
-                authenticationSessionId: sid, executionScope: 'SELECTED_AOIS', aoiIds,
-                configuration: {satelliteMission: 'NISAR', targetDateMode: mode,
-                    targetDate: target, minimumDryAcquisitions}
+                authenticationSessionId: sid, executionScope: 'SELECTED_AOIS', aoiIds: draft.aoiIds,
+                configuration: {...draft.configuration, parallelWorkers}
             });
             sessions.set(accepted.id, sid);
             chooseJob(accepted.id);
             put('exec-auth', 'Provider credentials verified.');
             put('exec-message', 'Execution accepted.');
         }));
+    });
+    bind('exec-form', 'submit', event => {
+        event.preventDefault();
+        if ($('exec-start').disabled || configurationDialog.open) return;
+        const aoiIds = [...state.selected];
+        const mode = $('exec-date-mode').value;
+        const target = mode === 'FIXED_DATE' ? $('exec-date').value : null;
+        if (mode === 'FIXED_DATE' && !target) { put('exec-message', 'Choose a fixed date.'); return; }
+        if (!aoiIds.length || !$('exec-form').reportValidity()) return;
+        configurationDraft = {aoiIds, configuration: {satelliteMission: 'NISAR', targetDateMode: mode,
+            targetDate: target, minimumDryAcquisitions: Number($('exec-min').value)}};
+        configurationDialog.showModal();
+        refreshConfiguration(true);
     });
     function useLatestImage(retry) {
         const choice = $('exec-restart-image')?.value || 'default';
@@ -1379,7 +1514,10 @@ document.addEventListener('DOMContentLoaded', () => {
             disable('exec-prev', !cursors.length);
             put('exec-page', 'Page ' + (cursors.length + 1));
             const active = running?.runningAoi;
-            put('exec-running-aoi', active ? 'Active AOI: ' + active.aoiCode + ' · ' + active.stage : 'No AOI currently running.');
+            const activeAois = new Map(aois.filter(a => a.status === 'RUNNING').map(a => [a.aoiId, a]));
+            if (active) activeAois.set(active.aoiId, active);
+            put('exec-running-aoi', activeAois.size ? 'Active AOIs (current page and reported active AOI): ' +
+                [...activeAois.values()].map(a => a.aoiCode + ' · ' + a.stage).join(' | ') : 'No AOI currently reported running.');
             if (!manualDetail) detailAoi = active?.aoiId ?? null;
             if (detailAoi == null) {
                 put('exec-progress-title', 'Select an AOI to inspect its progress.');

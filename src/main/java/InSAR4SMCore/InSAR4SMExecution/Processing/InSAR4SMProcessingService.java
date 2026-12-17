@@ -58,6 +58,10 @@ public class InSAR4SMProcessingService {
 
     private final Path sharedDataDirectory;
 
+    // Registration of active attempts is the only synchronized operation in
+    // this service. Different AOIs execute and validate concurrently.
+    private final Map<String, String> activeProcessing = new LinkedHashMap<>();
+
     @Value("${insar4sm.execution.algorithm-version:java-service-integration-v1}")
     private String algorithmVersion = "java-service-integration-v1";
 
@@ -150,6 +154,41 @@ public class InSAR4SMProcessingService {
             );
         }
 
+        String aoiCode = drySearchResult.aoiCode();
+        reserveProcessing(executionId, aoiCode);
+        try {
+            return executeReserved(executionId, drySearchResult, batchId,
+                    pinnedImageId, logConsumer);
+        } finally {
+            releaseProcessing(executionId, aoiCode);
+        }
+    }
+
+    private void reserveProcessing(String executionId, String aoiCode) {
+        synchronized (activeProcessing) {
+            if (activeProcessing.containsKey(executionId)) {
+                throw new IllegalStateException("Processing execution is already active.");
+            }
+            if (activeProcessing.containsValue(aoiCode)) {
+                throw new IllegalStateException("Processing is already active for this AOI.");
+            }
+            activeProcessing.put(executionId, aoiCode);
+        }
+    }
+
+    private void releaseProcessing(String executionId, String aoiCode) {
+        synchronized (activeProcessing) {
+            activeProcessing.remove(executionId, aoiCode);
+        }
+    }
+
+    private ProcessingRun executeReserved(
+            String executionId,
+            DryAcquisitionSearchResult drySearchResult,
+            UUID batchId,
+            String pinnedImageId,
+            Consumer<String> logConsumer) {
+
         String aoiCode =
                 drySearchResult.aoiCode();
 
@@ -209,13 +248,13 @@ public class InSAR4SMProcessingService {
         Map<String, Object> manifest;
         try {
 
-            Files.createDirectories(
-                    localWorkspace
-            );
-
-            Files.createDirectories(
-                    localResultsDirectory
-            );
+            // Each attempt owns its own workspace and results directory.
+            // Never reopen an existing attempt directory or overwrite retained
+            // output, even in the event of an attempt ID collision.
+            Files.createDirectories(localWorkspace.getParent());
+            Files.createDirectory(localWorkspace);
+            Files.createDirectories(localResultsDirectory.getParent());
+            Files.createDirectory(localResultsDirectory);
 
             manifest =
                     createManifest(
@@ -288,6 +327,11 @@ public class InSAR4SMProcessingService {
                         pinnedImageId,
                         logConsumer
                 );
+
+        if (!executionId.equals(result.getExecutionId())) {
+            // Do not expose another worker's result to this AOI.
+            throw new IllegalStateException("Processing container execution ID mismatch.");
+        }
 
         if (result.isSuccessful()) {
             if (!pinnedImageId.equals(result.getImageId())) {
