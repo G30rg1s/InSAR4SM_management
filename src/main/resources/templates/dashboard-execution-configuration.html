@@ -1,19 +1,41 @@
 <!DOCTYPE html>
-<html xmlns:th="http://www.thymeleaf.org">
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
 <body>
 <template id="execution-configuration-template" th:fragment="executionConfiguration">
-<h2>Execution Configuration</h2>
-        <section><h3>01 System Hardware</h3><p id="cfg-hardware"></p></section>
-        <section><h3>02 Current System Activity</h3><p id="cfg-activity"></p><div id="cfg-applications"></div></section>
-        <section><h3>03 Parallel Execution Configuration</h3>
-        <label>Parallel workers <input id="cfg-workers" type="number" min="1" step="1" value="1"></label>
-        <p id="cfg-recommendation"></p></section>
-        <section><h3>04 Estimated Execution Time</h3><p id="cfg-estimate"></p></section>
-        <section><h3>05 What Else Can I Do on My Computer?</h3><div id="cfg-usability"></div></section>
-        <p id="cfg-message" role="status"></p>
-        <footer><button type="button" id="cfg-cancel">Cancel</button>
+    <h2 id="cfg-title">Execution Configuration</h2>
+
+    <section aria-labelledby="cfg-hardware-title">
+        <h3 id="cfg-hardware-title"><span class="cfg-step">01</span> System Hardware</h3>
+        <p id="cfg-hardware"></p>
+    </section>
+
+    <section aria-labelledby="cfg-activity-title">
+        <h3 id="cfg-activity-title"><span class="cfg-step">02</span> Current System Activity</h3>
+        <p id="cfg-activity"></p>
+    </section>
+
+    <section aria-labelledby="cfg-parallel-title">
+        <h3 id="cfg-parallel-title"><span class="cfg-step">03</span> Parallel Execution Configuration</h3>
+        <label for="cfg-workers">
+            Parallel workers
+            <input id="cfg-workers" type="number" inputmode="numeric" min="1" step="1"
+                   required aria-describedby="cfg-workers-help cfg-recommendation cfg-message">
+        </label>
+        <p id="cfg-workers-help">Each worker processes one AOI at a time.</p>
+        <p id="cfg-recommendation" aria-live="polite" aria-atomic="true"></p>
+    </section>
+
+    <section aria-labelledby="cfg-usability-title">
+        <h3 id="cfg-usability-title"><span class="cfg-step">04</span> What Else Can I Do on My Computer?</h3>
+        <div id="cfg-usability" role="list" aria-labelledby="cfg-usability-title"></div>
+    </section>
+
+    <p id="cfg-message" role="status" aria-atomic="true"></p>
+    <footer>
+        <button type="button" id="cfg-cancel">Cancel</button>
         <button type="button" id="cfg-refresh">Refresh Resources</button>
-        <button type="button" id="cfg-start" disabled>Start Execution</button></footer>
+        <button type="button" id="cfg-start" disabled>Start Execution</button>
+    </footer>
 </template>
 </body>
 </html>

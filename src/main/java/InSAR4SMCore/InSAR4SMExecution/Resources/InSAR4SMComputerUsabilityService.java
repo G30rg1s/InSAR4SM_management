@@ -14,15 +14,15 @@ public class InSAR4SMComputerUsabilityService {
     }
 
     private record Activity(String name, double cpuCores, long memoryMiB) {}
+    // Approximate requirements for one additional activity at a time.
     private static final List<Activity> ACTIVITIES = List.of(
-            new Activity("Chrome", 1, 1024), new Activity("Word", .8, 512),
-            new Activity("YouTube", 1.5, 1024), new Activity("Netflix", 1.5, 1024),
-            new Activity("Coding / IntelliJ", 3, 2048), new Activity("Video calls", 2, 1024),
-            new Activity("Maven Build", 5, 2048), new Activity("Docker Build", 6, 3072),
-            new Activity("QGIS", 5, 3072), new Activity("Photo / Video Editing", 6, 4096),
-            new Activity("Gaming", 8, 4096));
+            new Activity("Everyday tasks", 1, 512),
+            new Activity("Video streaming", 1.5, 1024),
+            new Activity("Coding & Development", 3, 2048),
+            new Activity("Gaming & Heavy workloads", 8, 4096));
 
     public enum Status { AVAILABLE, LIMITED, NOT_RECOMMENDED, UNKNOWN }
+    // Keep capacityPercent for existing dashboard clients. New clients can display status alone.
     public record Indicator(String activity, Integer capacityPercent, Status status) {}
 
     public List<Indicator> estimate(InSAR4SMResourceManager.Assessment assessment, int workers) {
@@ -30,11 +30,14 @@ public class InSAR4SMComputerUsabilityService {
                 || assessment.recommendation() == null || !assessment.recommendation().allows(workers)) {
             return ACTIVITIES.stream().map(a -> new Indicator(a.name(), null, Status.UNKNOWN)).toList();
         }
+        // Admission already enforces both host and Docker limits. Desktop apps use host
+        // resources. Existing apps are included in the live measurements, and the unused
+        // share from the utilization policy is part of the remaining desktop capacity.
         var host = assessment.snapshot().host();
         double cpu = Math.max(0, host.logicalCpuCount() * (1 - host.cpuUsagePercent() / 100)
                 - workers - configuration.getAcquisitionCpuReserve());
         double memory = Math.max(0, (double) host.availableMemoryBytes()
-                - configuration.getHostMemoryReserveBytes() - configuration.getAcquisitionMemoryReserveBytes()
+                - configuration.getAcquisitionMemoryReserveBytes()
                 - (double) workers * configuration.getWorkerMemoryBudgetBytes());
         return ACTIVITIES.stream().map(a -> {
             double ratio = Math.min(cpu / a.cpuCores(), memory / (a.memoryMiB() * MIB));

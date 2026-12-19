@@ -43,18 +43,40 @@ public class InSAR4SMResourceManager {
         return new Assessment(snapshot, recommendations.recommend(snapshot));
     }
 
-    /** Required storage must include the planned acquisition and processing reserve. */
+    /** Recheck the current worker limit and the storage budget supplied by the caller. */
     public Admission validateStart(int workers, long requiredStorageBytes) {
         if (requiredStorageBytes <= 0) {
             throw new IllegalArgumentException("Required storage budget must be positive.");
         }
         var assessment = refresh();
-        if (!assessment.recommendation().allows(workers)) {
-            return new Admission(false, assessment, "Selected worker count exceeds available capacity or is invalid.");
+        var snapshot = assessment.snapshot();
+        var recommendation = assessment.recommendation();
+        if (workers < 1) {
+            return new Admission(false, assessment, "Select at least one worker.");
         }
-        var disk = assessment.snapshot().storage();
-        if (disk == null || disk.availableBytes() < requiredStorageBytes) {
-            return new Admission(false, assessment, "Insufficient available storage.");
+        if (snapshot.host() == null) {
+            return new Admission(false, assessment,
+                    "Host readings unavailable. Check the host monitor and refresh.");
+        }
+        if (snapshot.docker() == null) {
+            return new Admission(false, assessment,
+                    "Docker readings unavailable. Check Docker and refresh.");
+        }
+        var disk = snapshot.storage();
+        if (disk == null) {
+            return new Admission(false, assessment,
+                    "Unable to check disk space. Refresh and try again.");
+        }
+        if (!recommendation.allows(workers)) {
+            int maximum = recommendation.maximumWorkers();
+            if (maximum == 0) {
+                return new Admission(false, assessment, recommendation.reason() + " Refresh and try again.");
+            }
+            String action = maximum == 1 ? "Select 1 worker." : "Select up to " + maximum + " workers.";
+            return new Admission(false, assessment, action + " " + recommendation.reason());
+        }
+        if (disk.availableBytes() < requiredStorageBytes) {
+            return new Admission(false, assessment, "Not enough disk space. Free up space and try again.");
         }
         return new Admission(true, assessment, "Resource admission checks passed.");
     }

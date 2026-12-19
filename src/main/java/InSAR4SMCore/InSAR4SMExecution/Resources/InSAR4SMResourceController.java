@@ -27,9 +27,15 @@ public class InSAR4SMResourceController {
     public ResponseEntity<ResourceResponse> refresh(
             @RequestParam(name = "workers", required = false) Integer workers) {
         var assessment = resources.refresh();
-        var indicators = workers == null ? List.<InSAR4SMComputerUsabilityService.Indicator>of()
-                : usability.estimate(assessment, workers);
+        // Use the same measurements for the initial selection and its activity indicators.
+        // Keep explicit input unchanged so the dashboard can flag an invalid selection.
+        Integer selected = workers;
+        if (selected == null && assessment.recommendation().recommendedWorkers() > 0) {
+            selected = assessment.recommendation().recommendedWorkers();
+        }
+        // Zero requests UNKNOWN indicators without selecting a worker above the recommendation.
+        var indicators = usability.estimate(assessment, selected == null ? 0 : selected);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(new ResourceResponse(assessment, workers, indicators));
+                .body(new ResourceResponse(assessment, selected, indicators));
     }
 }

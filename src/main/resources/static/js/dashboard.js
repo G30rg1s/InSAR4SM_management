@@ -1260,122 +1260,207 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
     // Execution configuration: no credentials are submitted until Start.
-    let configurationGeneration = 0, configurationDraft = null, resourceAssessment = null;
-    let configurationBusy = false, configurationTimer;
+    const resourceRefreshMs = 10000;
+    let configurationDraft = null, resourceAssessment = null;
+    let configurationBusy = false, configurationTimer, configurationRequest = null;
+    let workerSelectionEdited = false;
     const configurationDialog = document.createElement('dialog');
     configurationDialog.id = 'exec-configuration-dialog';
     configurationDialog.className = 'execution-configuration-dialog';
-    configurationDialog.innerHTML = `
-        <h2>Execution Configuration</h2>
-        <section><h3>01 System Hardware</h3><p id="cfg-hardware"></p></section>
-        <section><h3>02 Current System Activity</h3><p id="cfg-activity"></p><div id="cfg-applications"></div></section>
-        <section><h3>03 Parallel Execution Configuration</h3>
-        <label>Parallel workers <input id="cfg-workers" type="number" min="1" step="1" value="1"></label>
-        <p id="cfg-recommendation"></p></section>
-        <section><h3>04 Estimated Execution Time</h3><p id="cfg-estimate"></p></section>
-        <section><h3>05 What Else Can I Do on My Computer?</h3><div id="cfg-usability"></div></section>
-        <p id="cfg-message" role="status"></p>
-        <footer><button type="button" id="cfg-cancel">Cancel</button>
-        <button type="button" id="cfg-refresh">Refresh Resources</button>
-        <button type="button" id="cfg-start" disabled>Start Execution</button></footer>`;
+    configurationDialog.setAttribute('aria-labelledby', 'cfg-title');
+    const configurationTemplate = $('execution-configuration-template');
+    if (configurationTemplate?.content?.querySelector('#cfg-title')) {
+        configurationDialog.append(configurationTemplate.content.cloneNode(true));
+    } else {
+        // Support deployments with a missing or older Thymeleaf fragment.
+        configurationDialog.innerHTML = `
+        <h2 id="cfg-title">Execution Configuration</h2>
+
+            <section aria-labelledby="cfg-hardware-title">
+                <h3 id="cfg-hardware-title"><span class="cfg-step">01</span> System Hardware</h3>
+                <p id="cfg-hardware"></p>
+            </section>
+
+            <section aria-labelledby="cfg-activity-title">
+                <h3 id="cfg-activity-title"><span class="cfg-step">02</span> Current System Activity</h3>
+                <p id="cfg-activity"></p>
+            </section>
+
+            <section aria-labelledby="cfg-parallel-title">
+                <h3 id="cfg-parallel-title"><span class="cfg-step">03</span> Parallel Execution Configuration</h3>
+                <label for="cfg-workers">
+                    Parallel workers
+                    <input id="cfg-workers" type="number" inputmode="numeric" min="1" step="1"
+                           required aria-describedby="cfg-workers-help cfg-recommendation cfg-message">
+                </label>
+                <p id="cfg-workers-help">Each worker processes one AOI at a time.</p>
+                <p id="cfg-recommendation" aria-live="polite" aria-atomic="true"></p>
+            </section>
+
+            <section aria-labelledby="cfg-usability-title">
+                <h3 id="cfg-usability-title"><span class="cfg-step">04</span> What Else Can I Do on My Computer?</h3>
+                <div id="cfg-usability" role="list" aria-labelledby="cfg-usability-title"></div>
+            </section>
+
+            <p id="cfg-message" role="status" aria-atomic="true"></p>
+            <footer>
+                <button type="button" id="cfg-cancel">Cancel</button>
+                <button type="button" id="cfg-refresh">Refresh Resources</button>
+                <button type="button" id="cfg-start" disabled>Start Execution</button>
+            </footer>`;
+    }
     document.body.append(configurationDialog);
-    function closeConfiguration() {
-        ++configurationGeneration;
+    const workerInput = $('cfg-workers');
+    const activityNames = ['Everyday tasks', 'Video streaming', 'Coding & Development', 'Gaming & Heavy workloads'];
+    const statusLabels = new Map([
+        ['AVAILABLE', 'Comfortable'], ['LIMITED', 'Limited'],
+        ['NOT_RECOMMENDED', 'Not recommended'], ['UNKNOWN', 'Unknown']
+    ]);
+
+    function stopConfigurationRefresh() {
         clearTimeout(configurationTimer);
+        configurationRequest?.abort();
+        configurationRequest = null;
+    }
+    function closeConfiguration() {
+        stopConfigurationRefresh();
         configurationDraft = null;
         resourceAssessment = null;
         configurationDialog.close();
     }
-    function configurationWorkers() { return Number($('cfg-workers').value); }
+    function configurationWorkers() { return workerInput.valueAsNumber; }
+    function validWorkerCount(w) { return Number.isSafeInteger(w) && w >= 1 && w <= 2147483647; }
     function configurationAllowed() {
-        const w = configurationWorkers(), r = resourceAssessment?.recommendation;
+        const w = configurationWorkers();
         return Boolean(configurationDraft && !configurationBusy && startReady() &&
-            Number.isInteger(w) && w >= 1 && w <= (r?.maximumWorkers ?? 0));
+            validWorkerCount(w) && w <= (resourceAssessment?.recommendation?.maximumWorkers ?? 0));
     }
-    function renderConfigurationResources(data) {
-        resourceAssessment = data.assessment;
-        const {host, docker, storage} = resourceAssessment.snapshot || {};
-        const r = resourceAssessment.recommendation;
-        const describe = x => x ? number(x.logicalCpuCount) + ' logical CPUs · ' + size(x.totalMemoryBytes) + ' RAM' : 'Unavailable';
-        put('cfg-hardware', 'Host: ' + describe(host) + ' | Docker: ' + describe(docker) +
-            ' | Storage free: ' + size(storage?.availableBytes));
-        put('cfg-activity', 'Host CPU: ' + fmt(host?.cpuUsagePercent) + '% · RAM free: ' + size(host?.availableMemoryBytes) +
-            ' | Docker CPU: ' + fmt(docker?.cpuUsagePercent) + '% · RAM free: ' + size(docker?.availableMemoryBytes));
-        clear('cfg-applications');
-        for (const app of host?.applications || []) {
-            const line = document.createElement('div');
-            line.textContent = app.name + ' · CPU ' + fmt(app.cpuUsagePercent) + '% · ' + size(app.memoryBytes);
-            $('cfg-applications').append(line);
-        }
-        $('cfg-workers').max = String(r.maximumWorkers);
-        $('cfg-workers').disabled = r.maximumWorkers < 1;
-        const warning = configurationWorkers() > r.recommendedWorkers ? ' · Reduced resource headroom' : '';
-        put('cfg-recommendation', 'Recommended: ' + r.recommendedWorkers + ' · Maximum: ' + r.maximumWorkers + warning + ' · ' + r.reason);
-        $('cfg-recommendation').classList.toggle('warning', configurationWorkers() > r.recommendedWorkers);
+    function configurationMessage(text, tone = '') {
+        $('cfg-message').className = tone;
+        put('cfg-message', text);
+    }
+    function renderActivities(items = []) {
+        const statuses = new Map(items.map(item => [item.activity, item.status]));
         clear('cfg-usability');
-        for (const item of data.usability || []) {
-            const line = document.createElement('div'), label = document.createElement('span'), bar = document.createElement('progress');
-            label.textContent = item.activity + ' · ' + (item.capacityPercent == null ? 'Unknown' : item.capacityPercent + '% · ' + item.status);
-            bar.max = 100;
-            if (item.capacityPercent != null) bar.value = item.capacityPercent;
-            else bar.hidden = true;
-            line.append(label, bar); $('cfg-usability').append(line);
+        for (const name of activityNames) {
+            const row = document.createElement('div');
+            const label = document.createElement('span');
+            const badge = document.createElement('span');
+            const status = statuses.get(name);
+            row.setAttribute('role', 'listitem');
+            label.textContent = name;
+            badge.dataset.status = statusLabels.has(status) ? status : 'UNKNOWN';
+            badge.textContent = statusLabels.get(badge.dataset.status);
+            row.append(label, badge);
+            $('cfg-usability').append(row);
         }
+    }
+    function renderWorkerLimits() {
+        const r = resourceAssessment?.recommendation;
+        const w = configurationWorkers();
+        const invalid = !validWorkerCount(w) || (r && w > r.maximumWorkers);
+        workerInput.setAttribute('aria-invalid', String(Boolean(invalid && (workerSelectionEdited || workerInput.value))));
+        if (!r) return;
+        const {recommendedWorkers: recommended, maximumWorkers: maximum} = r;
+        const tone = maximum === 0 || invalid ? 'error' : w > recommended ? 'warning' : 'success';
+        $('cfg-recommendation').className = tone;
+        put('cfg-recommendation', 'Recommended: ' + recommended + ' · Maximum: ' + maximum);
+        if (!maximum) {
+            configurationMessage(r.reason || 'No workers available. Refresh and try again.', 'error');
+        } else if (w > maximum) {
+            configurationMessage('Choose up to ' + maximum + (maximum === 1 ? ' worker.' : ' workers.'), 'error');
+        } else if (!validWorkerCount(w)) {
+            configurationMessage(!workerSelectionEdited && !recommended
+                ? 'Even one worker may slow down your computer. Choose a worker count to continue.'
+                : 'Enter a whole number from 1 to ' + maximum + '.', 'warning');
+        } else if (w > recommended) {
+            configurationMessage('Your computer may slow down. Choose fewer workers for other tasks.', 'warning');
+        } else {
+            configurationMessage('Activity ratings are estimates based on available CPU and RAM.');
+        }
+    }
+    function renderConfigurationResources(data, requested) {
+        const a = data?.assessment, r = a?.recommendation;
+        const {host, docker, storage} = a?.snapshot || {};
+        if (!Number.isInteger(r?.maximumWorkers) || !Number.isInteger(r?.recommendedWorkers) ||
+            r.recommendedWorkers < 0 || r.maximumWorkers < r.recommendedWorkers ||
+            (r.maximumWorkers > 0 && (!host || !docker || !storage))) {
+            throw new Error('Invalid resource assessment');
+        }
+        resourceAssessment = a;
+        const describe = x => x ? number(x.logicalCpuCount) + ' logical CPUs · ' + size(x.totalMemoryBytes) + ' RAM' : 'Unavailable';
+        const activity = x => x ? Math.round(x.cpuUsagePercent) + '% CPU · ' + size(x.availableMemoryBytes) + ' RAM free' : 'Unavailable';
+        put('cfg-hardware', 'Host: ' + describe(host) + ' | Docker: ' + describe(docker) + ' | Disk free: ' + size(storage?.availableBytes));
+        put('cfg-activity', 'Host: ' + activity(host) + ' | Docker: ' + activity(docker));
+        if (r.maximumWorkers > 0) workerInput.max = String(r.maximumWorkers);
+        else workerInput.removeAttribute('max');
+        workerInput.disabled = r.maximumWorkers === 0;
+        if (!workerSelectionEdited && !workerInput.value && r.recommendedWorkers > 0) {
+            workerInput.value = String(r.recommendedWorkers);
+        }
+        renderWorkerLimits();
+        const w = configurationWorkers();
+        const matches = (data.selectedWorkers ?? requested) === w;
+        renderActivities(matches && validWorkerCount(w) && w <= r.maximumWorkers && Array.isArray(data.usability)
+            ? data.usability : []);
     }
     async function refreshConfiguration(initial = false) {
         if (!configurationDraft) return;
-        const generation = ++configurationGeneration;
+        stopConfigurationRefresh();
+        if (initial) {
+            resourceAssessment = null;
+            workerSelectionEdited = false;
+            workerInput.value = '';
+            workerInput.removeAttribute('max');
+            workerInput.removeAttribute('aria-invalid');
+            workerInput.disabled = true;
+            for (const id of ['cfg-hardware', 'cfg-activity', 'cfg-recommendation']) clear(id);
+            renderActivities();
+            configurationMessage('Checking available resources…');
+        }
         configurationBusy = true;
         disable('cfg-start', true);
-        put('cfg-message', 'Measuring available resources…');
+        const controller = new AbortController();
+        configurationRequest = controller;
+        const timeout = setTimeout(() => controller.abort(), 9000);
+        const started = Date.now();
+        const w = configurationWorkers();
+        const url = '/api/execution/resources' + (validWorkerCount(w) ? '?workers=' + w : '');
         try {
-            let data = await request('/api/execution/resources' + (initial ? '' : '?workers=' + encodeURIComponent(configurationWorkers())));
-            if (generation !== configurationGeneration) return;
-            if (initial) {
-                $('cfg-workers').value = String(Math.max(1, data.assessment.recommendation.recommendedWorkers));
-                data = await request('/api/execution/resources?workers=' + configurationWorkers());
-                if (generation !== configurationGeneration) return;
-            }
-            renderConfigurationResources(data);
-            const w = configurationWorkers();
-            if (!Number.isInteger(w) || w < 1 || w > data.assessment.recommendation.maximumWorkers) {
-                put('cfg-estimate', 'Unavailable for this worker count.');
-                put('cfg-message', 'Choose a worker count within the current resource limit.');
-                return;
-            }
-            // Scenario only: coverage has not yet been measured for the selected AOIs.
-            const assumedAoisPerBatch = Math.min(8, configurationDraft.aoiIds.length);
-            const query = new URLSearchParams({aoiCount: configurationDraft.aoiIds.length, workers: w, assumedAoisPerBatch});
-            try {
-                const e = await request('/api/execution/estimation?' + query);
-                if (generation !== configurationGeneration) return;
-                put('cfg-estimate', (e.available ? 'Acquisition: ' + duration(e.acquisitionSeconds) +
-                    ' · Processing: ' + duration(e.processingSeconds) + ' · Total with overlap: ' + duration(e.estimatedTotalSeconds) :
-                    'Not enough measured timing data.') + ' · Assumed AOIs per batch: ' + assumedAoisPerBatch + ' · ' + (e.limitation || ''));
-            } catch (error) {
-                if (generation !== configurationGeneration) return;
-                put('cfg-estimate', 'Estimate unavailable: ' + error.message);
-            }
-            put('cfg-message', 'Resource limits will be checked again by the server before execution.');
-        } catch (error) {
-            if (generation !== configurationGeneration) return;
+            const response = await fetch(url, {cache: 'no-store', credentials: 'same-origin', signal: controller.signal});
+            if (!response.ok) throw new Error('Resource check failed');
+            const data = await response.json();
+            if (configurationRequest !== controller) return;
+            renderConfigurationResources(data, w);
+        } catch (_) {
+            if (configurationRequest !== controller) return;
             resourceAssessment = null;
-            put('cfg-message', error.message);
+            workerInput.removeAttribute('max');
+            for (const id of ['cfg-hardware', 'cfg-activity', 'cfg-recommendation']) clear(id);
+            renderActivities();
+            configurationMessage('Could not check resources. Refresh or wait for the next check.', 'error');
         } finally {
-            if (generation === configurationGeneration) {
+            clearTimeout(timeout);
+            if (configurationRequest === controller) {
+                configurationRequest = null;
                 configurationBusy = false;
                 disable('cfg-start', !configurationAllowed());
+                const delay = Math.max(1000, resourceRefreshMs - (Date.now() - started));
+                configurationTimer = setTimeout(() => refreshConfiguration(), delay);
             }
         }
     }
     bind('cfg-cancel', 'click', closeConfiguration);
     configurationDialog.addEventListener('cancel', event => { event.preventDefault(); closeConfiguration(); });
-    bind('cfg-refresh', 'click', () => { clearTimeout(configurationTimer); refreshConfiguration(); });
+    bind('cfg-refresh', 'click', () => refreshConfiguration());
     bind('cfg-workers', 'input', () => {
-        ++configurationGeneration;
+        if (!configurationDraft) return;
+        stopConfigurationRefresh();
+        workerSelectionEdited = true;
         configurationBusy = true;
         disable('cfg-start', true);
-        clearTimeout(configurationTimer);
+        renderWorkerLimits();
+        renderActivities();
         configurationTimer = setTimeout(() => refreshConfiguration(), 300);
     });
     bind('cfg-start', 'click', () => {
