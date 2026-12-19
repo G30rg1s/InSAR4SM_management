@@ -346,11 +346,7 @@ public class InSAR4SMScientificPipeline implements ScientificPipeline {
         if (!search.isSuccessful()) return PipelineOutcome.FAILED;
         // Preparation success means eligibility only, never a committed AOI.
         if (run.preparationOnly) return PipelineOutcome.COMPLETED;
-        List<TrackAssessment> ranked = search.getEligibleTracks().stream()
-                .sorted(Comparator.comparingInt(TrackAssessment::getDryAcquisitionCount).reversed()
-                        .thenComparing(Comparator.comparingInt(TrackAssessment::getTotalAcquisitionCount).reversed())
-                        .thenComparing(TrackAssessment::trackId))
-                .toList();
+        List<TrackAssessment> ranked = batch.rankEligibleTracks(search.getEligibleTracks());
         for (TrackAssessment track : ranked) {
             checkCancelled(c, run);
             DryAcquisitionSearchResult selected = new DryAcquisitionSearchResult(
@@ -366,6 +362,7 @@ public class InSAR4SMScientificPipeline implements ScientificPipeline {
             if (!outcome.isSuccessful()) {
                 if (outcome.isNoData() || events.findTerminalEvent(outcome.getStandardOutput(), "process")
                         .filter(PythonEvent::isInsufficientData).isPresent()) {
+                    batch.recordTrackOutcome(c.aoiId(), track.trackId(), InSAR4SMDataBatch.TrackOutcome.INSUFFICIENT_DATA);
                     LOGGER.info("Track {} has insufficient processing data; trying next eligible track.", track.trackId());
                     continue;
                 }
@@ -382,6 +379,8 @@ public class InSAR4SMScientificPipeline implements ScientificPipeline {
                 // Do not mark the AOI processed or authorize deletion in that case.
                 throw new IOException("No valid daily soil moisture contributions persisted.");
             }
+            batch.recordTrackOutcome(c.aoiId(), track.trackId(), InSAR4SMDataBatch.TrackOutcome.SUCCESS);
+            LOGGER.info("Track {} successfully committed for job {}, AOI {}.", track.trackId(), c.jobId(), c.aoiCode());
             batch.markProcessed(c.aoiId());
 
             // The results repository has returned from its aggregate/ledger

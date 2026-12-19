@@ -20,6 +20,19 @@
   </div>
 
   <article class="card">
+    <h2>Browse processed AOIs</h2>
+    <div class="toolbar">
+      <label>Country <select id="res-country"><option value="">Select country</option></select></label>
+      <div id="res-boundaries" class="toolbar"></div>
+      <button id="res-browse" class="secondary" type="button">Find processed AOIs</button>
+    </div>
+    <p id="res-browse-message" role="status"></p>
+    <div id="res-map" class="results-map" role="region" aria-label="Map of processed AOIs" hidden></div>
+    <p id="res-map-message" class="small muted" role="status"></p>
+    <div class="table-wrap"><table><thead><tr><th>AOI</th><th>First acquisition</th><th>Last acquisition</th><th>Daily results</th><th>History</th></tr></thead><tbody id="res-browse-body"></tbody></table></div>
+    <div class="pagination"><button id="res-browse-prev" type="button" class="secondary" disabled>Previous</button><button id="res-browse-next" type="button" class="secondary" disabled>Next</button></div>
+  </article>
+  <article class="card">
     <h2>AOI acquisition history</h2>
     <form id="res-form">
       <div class="toolbar">
@@ -49,7 +62,7 @@
     <div class="table-wrap">
       <table>
         <thead>
-          <tr><th>AOI</th><th>Acquisition date (UTC)</th><th>Daily mean</th><th>Run count</th><th>Unit</th></tr>
+        <tr><th>AOI</th><th>Acquisition date (UTC)</th><th>Daily mean</th><th>Run count</th><th>Unit</th></tr>
         </thead>
         <tbody id="res-body"></tbody>
       </table>

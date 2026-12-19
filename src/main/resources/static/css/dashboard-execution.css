@@ -3,9 +3,9 @@
 #execution .toolbar input, #execution .toolbar select { width: 100%; min-width: 0; }
 #execution #exec-jobs { max-width: 100%; }
 #execution #exec-selection { align-self: center; overflow-wrap: anywhere; }
-#execution #exec-job-meter, #execution #exec-progress-meter { margin: 12px 0; height: 10px; }
+#execution #exec-job-meter { margin: 12px 0; height: 10px; }
 #execution #exec-readiness, #execution #exec-message, #execution #exec-auth,
-#execution #exec-job-status, #execution #exec-progress-text { overflow-wrap: anywhere; }
+#execution #exec-job-status { overflow-wrap: anywhere; }
 #execution #exec-map-host { min-width: 0; }
 #execution #exec-map-host .explorer-layout { margin-top: 12px; }
 #execution #exec-history td:last-child { white-space: normal; min-width: 180px; }
@@ -28,14 +28,14 @@
 #exec-map-host .map-card { margin-top: 12px; box-shadow: none; }
 #exec-map-host #map { background: #dbeaf4; }
 #exec-running-aoi { color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
-#exec-job-status, #exec-progress-title { color: var(--ink); font-weight: 600; }
+#exec-job-status { color: var(--ink); font-weight: 600; }
 #exec-message, #exec-auth { white-space: pre-wrap; }
 #exec-message:empty, #exec-auth:empty, #exec-running-aoi:empty { display: none; }
 @media (max-width: 720px) { #execution .exec-mission-label { flex-basis: 100%; } #execution .toolbar > button { flex: 1 1 auto; } #exec-map-host .map-card { padding: 9px; } }
 #execution #exec-aoi-message { overflow-wrap: anywhere; }
 #execution #exec-aoi-message:empty { display: none; }
-#execution #exec-retry:not(:disabled) { background: #17677b; color: #fff; border-color: #17677b; }
-#execution #exec-retry:not(:disabled):hover { background: #11586a; }
+#execution #exec-retry:not(:disabled), #execution #exec-run-again:not(:disabled) { background: #17677b; color: #fff; border-color: #17677b; }
+#execution #exec-retry:not(:disabled):hover, #execution #exec-run-again:not(:disabled):hover { background: #11586a; }
 #execution #exec-restart-image { max-width: 100%; }
 
 /* Parallel execution summary (dashboard-execution.html). */
@@ -54,4 +54,6 @@
     line-height: 1.6;
 }
 #execution #exec-job-counts { overflow-wrap: anywhere; }
-#execution #exec-job-meter, #execution #exec-progress-meter { max-width: 100%; }
+#execution #exec-job-meter { max-width: 100%; }
+
+#execution #exec-run-again:disabled { background: #e7edf2; color: #536777; border-color: #bfcdd7; opacity: 1; }

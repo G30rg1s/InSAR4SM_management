@@ -224,6 +224,44 @@ public class InSAR4SMResultRepository {
                 rs.getLong("observation_count"), rs.getString("measurement_unit")), args.toArray());
     }
 
+    public record DailyAoi(long aoiId, String aoiCode, LocalDate firstAcquisitionDate,
+                           LocalDate lastAcquisitionDate, long dailyCount) {}
+
+    public List<DailyAoi> findDailyAois(List<Long> ids, LocalDate from, LocalDate to,
+                                        int limit, int offset) {
+        if (ids.isEmpty()) return List.of();
+
+        StringBuilder sql = new StringBuilder("""
+                SELECT aoi_id, aoi_code, MIN(acquisition_date) AS first_day,
+                       MAX(acquisition_date) AS last_day, COUNT(*) AS daily_count
+                FROM soil_moisture_daily
+                WHERE aoi_id = ANY(CAST(? AS bigint[]))
+                """);
+        List<Object> args = new ArrayList<>();
+        StringJoiner selected = new StringJoiner(",", "{", "}");
+        for (Long id : ids) {
+            if (id == null || id <= 0) throw new IllegalArgumentException("Invalid AOI ID.");
+            selected.add(id.toString());
+        }
+        args.add(selected.toString());
+        if (from != null) {
+            sql.append(" AND acquisition_date >= ?");
+            args.add(from);
+        }
+        if (to != null) {
+            sql.append(" AND acquisition_date <= ?");
+            args.add(to);
+        }
+        sql.append(" GROUP BY aoi_id, aoi_code ORDER BY aoi_code, aoi_id LIMIT ? OFFSET ?");
+        args.add(bounded(limit) + 1);
+        args.add(Math.max(0, offset));
+        return jdbc.query(sql.toString(), (rs, row) -> new DailyAoi(
+                rs.getLong("aoi_id"), rs.getString("aoi_code"),
+                rs.getObject("first_day", LocalDate.class),
+                rs.getObject("last_day", LocalDate.class),
+                rs.getLong("daily_count")), args.toArray());
+    }
+
     public long countDailyAggregates() {
         return queryCount("SELECT COUNT(*) FROM soil_moisture_daily");
     }

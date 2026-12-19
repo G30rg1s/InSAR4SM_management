@@ -63,6 +63,11 @@ public class InSAR4SMExecutionRepository {
                 """);
 
         db.execute("""
+                ALTER TABLE execution_jobs
+                    ADD COLUMN IF NOT EXISTS job_name text
+                """);
+
+        db.execute("""
                 CREATE TABLE IF NOT EXISTS aoi_executions (
                     job_id uuid REFERENCES execution_jobs(id),
                     aoi_id bigint NOT NULL,
@@ -323,12 +328,13 @@ public class InSAR4SMExecutionRepository {
                     fixed_date,
                     minimum_dry,
                     parallel_workers,
+                    job_name,
                     image_id,
                     status,
                     created_at,
                     updated_at
                 )
-                VALUES (?,?,?,?,?,?,?,?,'QUEUED',now(),now())
+                VALUES (?,?,?,?,?,?,?,?,?,'QUEUED',now(),now())
                 """,
                 id,
                 scope.name(),
@@ -337,6 +343,7 @@ public class InSAR4SMExecutionRepository {
                 c.getTargetDate(),
                 c.getMinimumDryAcquisitions(),
                 c.getParallelWorkers(),
+                c.getJobName(),
                 image
         );
 
@@ -467,6 +474,7 @@ public class InSAR4SMExecutionRepository {
         );
 
         c.setParallelWorkers(r.getInt("parallel_workers"));
+        c.setJobName(r.getString("job_name"));
 
         return new InSAR4SMExecutionJob(
                 r.getObject("id", UUID.class),

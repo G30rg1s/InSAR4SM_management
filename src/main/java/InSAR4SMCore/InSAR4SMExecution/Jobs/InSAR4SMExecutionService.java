@@ -274,6 +274,25 @@ public class InSAR4SMExecutionService {
         }
     }
 
+    public InSAR4SMExecutionJob runAgain(UUID id, UUID authenticationSessionId, int workers, String jobName) {
+        var original = get(id);
+        if (!original.isRerunnable()) throw new IllegalStateException("Job cannot be run again.");
+        var config = original.configuration();
+        config.setParallelWorkers(workers);
+        config.setJobName(jobName);
+        List<Long> selected = new ArrayList<>();
+        long cursor = 0;
+        while (true) {
+            var page = repository.aois(id, cursor, 1000);
+            if (page.isEmpty()) break;
+            for (var aoi : page) selected.add(aoi.aoiId());
+            cursor = page.getLast().sequenceNumber();
+        }
+        if (selected.size() != original.totalAois())
+            throw new IllegalStateException("Original AOI selection is incomplete.");
+        return start(new InSAR4SMExecutionRequest(authenticationSessionId, original.scope(), selected, config));
+    }
+
     public InSAR4SMExecutionJob get(UUID id) { return repository.find(id).orElseThrow(()->new NoSuchElementException("Execution job not found.")); }
     public List<InSAR4SMExecutionJob> list(int limit) { return repository.list(Math.max(1,Math.min(limit,100))); }
     public List<InSAR4SMAOIExecution> aois(UUID id,long after,int limit) { get(id); return repository.aois(id,Math.max(0,after),Math.max(1,Math.min(limit,1000))); }
@@ -591,60 +610,60 @@ public class InSAR4SMExecutionService {
     private record WorkerResult(BatchExecution execution, String storageStop) {}
 
     private WorkerResult executeSelection(UUID id, InSAR4SMExecutionJob job,
-            InSAR4SMScientificPipeline scientific, Selection selection, UUID session) {
+                                          InSAR4SMScientificPipeline scientific, Selection selection, UUID session) {
         var aoi = selection.aoi();
         var target = selection.batch().getTargetDate();
-                BatchExecution execution;
-                String preparationStorageStop = null;
-                try {
-                    if (cancelled(id)) {
-                        execution = new BatchExecution(PipelineOutcome.CANCELLED, selection.inputs());
-                    } else if (session == null || !authentication.sessionExists(session)
-                            || !authentication.hasCredentials(session)) {
-                        execution = new BatchExecution(PipelineOutcome.CREDENTIALS_REQUIRED, selection.inputs());
-                    } else {
-                        requireExecutionStorage();
-                        repository.stage(id, aoi.aoiId(), RUNNING, Stage.AOI_PREPARATION, target, null);
-                        store.prepare(aoi.aoiId());
-                        if (cancelled(id)) throw new InterruptedException("Cancelled");
-                        requireExecutionStorage();
-                        repository.stage(id, aoi.aoiId(), RUNNING, Stage.SOILGRIDS, target, null);
-                        var entity = aois.findById(aoi.aoiId()).orElseThrow();
-                        soilGrids.acquireData(entity);
-                        if (!store.refreshSoilGridsStatus(entity)) {
-                            throw new IllegalStateException("SoilGrids validation failed.");
-                        }
-                        if (cancelled(id)) throw new InterruptedException("Cancelled");
-                        requireExecutionStorage();
-
-                        var context = new PipelineContext(id, aoi.aoiId(), aoi.aoiCode(), target,
-                                job.configuration(), job.imageId(), session,
-                                () -> cancelled(id),
-                                stage -> repository.stage(id, aoi.aoiId(), RUNNING, stage, target, null),
-                                progress -> publishProgress(id, aoi.aoiId(), progress));
-                        execution = selection.seed()
-                                ? scientific.executeSeed(context, selection.batch(), selection.batchAoiFile())
-                                : scientific.executeLocalReserved(context, selection.batch(), selection.inputs());
-                    }
-                } catch (StoragePauseException exception) {
-                    preparationStorageStop = exception.getMessage();
-                    execution = new BatchExecution(PipelineOutcome.FAILED, selection.inputs());
-                } catch (InterruptedException exception) {
-                    if (!cancelled(id)) Thread.currentThread().interrupt();
-                    execution = new BatchExecution(PipelineOutcome.CANCELLED, selection.inputs());
-                } catch (Exception exception) {
-                    LOGGER.warn("AOI {} failed before pipeline outcome: {}", aoi.aoiCode(),
-                            exception.getClass().getSimpleName());
-                    execution = new BatchExecution(cancelled(id) ? PipelineOutcome.CANCELLED
-                            : PipelineOutcome.FAILED, selection.inputs());
+        BatchExecution execution;
+        String preparationStorageStop = null;
+        try {
+            if (cancelled(id)) {
+                execution = new BatchExecution(PipelineOutcome.CANCELLED, selection.inputs());
+            } else if (session == null || !authentication.sessionExists(session)
+                    || !authentication.hasCredentials(session)) {
+                execution = new BatchExecution(PipelineOutcome.CREDENTIALS_REQUIRED, selection.inputs());
+            } else {
+                requireExecutionStorage();
+                repository.stage(id, aoi.aoiId(), RUNNING, Stage.AOI_PREPARATION, target, null);
+                store.prepare(aoi.aoiId());
+                if (cancelled(id)) throw new InterruptedException("Cancelled");
+                requireExecutionStorage();
+                repository.stage(id, aoi.aoiId(), RUNNING, Stage.SOILGRIDS, target, null);
+                var entity = aois.findById(aoi.aoiId()).orElseThrow();
+                soilGrids.acquireData(entity);
+                if (!store.refreshSoilGridsStatus(entity)) {
+                    throw new IllegalStateException("SoilGrids validation failed.");
                 }
+                if (cancelled(id)) throw new InterruptedException("Cancelled");
+                requireExecutionStorage();
+
+                var context = new PipelineContext(id, aoi.aoiId(), aoi.aoiCode(), target,
+                        job.configuration(), job.imageId(), session,
+                        () -> cancelled(id),
+                        stage -> repository.stage(id, aoi.aoiId(), RUNNING, stage, target, null),
+                        progress -> publishProgress(id, aoi.aoiId(), progress));
+                execution = selection.seed()
+                        ? scientific.executeSeed(context, selection.batch(), selection.batchAoiFile())
+                        : scientific.executeLocalReserved(context, selection.batch(), selection.inputs());
+            }
+        } catch (StoragePauseException exception) {
+            preparationStorageStop = exception.getMessage();
+            execution = new BatchExecution(PipelineOutcome.FAILED, selection.inputs());
+        } catch (InterruptedException exception) {
+            if (!cancelled(id)) Thread.currentThread().interrupt();
+            execution = new BatchExecution(PipelineOutcome.CANCELLED, selection.inputs());
+        } catch (Exception exception) {
+            LOGGER.warn("AOI {} failed before pipeline outcome: {}", aoi.aoiCode(),
+                    exception.getClass().getSimpleName());
+            execution = new BatchExecution(cancelled(id) ? PipelineOutcome.CANCELLED
+                    : PipelineOutcome.FAILED, selection.inputs());
+        }
 
         return new WorkerResult(execution, preparationStorageStop);
     }
 
     private WorkerResult preparePredictive(UUID id, InSAR4SMExecutionJob job,
-            InSAR4SMScientificPipeline scientific, Selection selection, UUID session,
-            BooleanSupplier stop) {
+                                           InSAR4SMScientificPipeline scientific, Selection selection, UUID session,
+                                           BooleanSupplier stop) {
         var aoi = selection.aoi();
         var target = selection.batch().getTargetDate();
         try {
@@ -707,20 +726,20 @@ public class InSAR4SMExecutionService {
                 for (var selection : group) selected.put(selection.aoi().aoiId(), selection);
                 Selection next = null;
                 var preparedResult = new AtomicReference<WorkerResult>();
-                if (!group.get(0).seed() && !stopBeforeNext(id, storageStop)) {
+                if (InSAR4SMBatchReadinessService.canPreparePredictively(group) && !stopBeforeNext(id, storageStop)) {
                     next = scheduling.reservePredictive(id).orElse(null);
                     if (next != null) {
                         final Selection reserved = next;
                         if (!predictive.start(id, group.get(0).batch().getBatchId(),
                                 reserved.batch().getBatchId(), stop -> {
-                            var value = preparePredictive(id, job, scientific, reserved, session,
-                                    () -> stop.getAsBoolean() || stopBeforeNext(id, storageStop));
-                            preparedResult.set(value);
-                            if (value.execution().outcome() != PipelineOutcome.COMPLETED)
-                                throw new IllegalStateException("Predictive preparation incomplete");
-                            return new InSAR4SMPredictiveAcquisitionManager.PreparedBatch(
-                                    reserved.batch(), value.execution().inputs());
-                        })) {
+                                    var value = preparePredictive(id, job, scientific, reserved, session,
+                                            () -> stop.getAsBoolean() || stopBeforeNext(id, storageStop));
+                                    preparedResult.set(value);
+                                    if (value.execution().outcome() != PipelineOutcome.COMPLETED)
+                                        throw new IllegalStateException("Predictive preparation incomplete");
+                                    return new InSAR4SMPredictiveAcquisitionManager.PreparedBatch(
+                                            reserved.batch(), value.execution().inputs());
+                                })) {
                             scheduling.recordPredictivePreparation(reserved, new BatchExecution(PipelineOutcome.FAILED, null));
                             next = null;
                         }
@@ -728,14 +747,14 @@ public class InSAR4SMExecutionService {
                 }
                 InSAR4SMParallelExecutionManager.BatchOutcome<WorkerResult> results;
                 try {
-                results = parallel.executeBatch(id, workers,
-                        group.stream().map(Selection::aoi).toList(),
-                        () -> !stopBeforeNext(id, storageStop), aoi -> {
-                            var selection = selected.get(aoi.aoiId());
-                            if (!selection.seed() && !selection.batch().tryAcquireAoi(aoi.aoiId()))
-                                throw new IllegalStateException("AOI lease unavailable");
-                            return executeSelection(id, job, scientific, selection, session);
-                        });
+                    results = parallel.executeBatch(id, workers,
+                            group.stream().map(Selection::aoi).toList(),
+                            () -> !stopBeforeNext(id, storageStop), aoi -> {
+                                var selection = selected.get(aoi.aoiId());
+                                if (!selection.seed() && !selection.batch().tryAcquireAoi(aoi.aoiId()))
+                                    throw new IllegalStateException("AOI lease unavailable");
+                                return executeSelection(id, job, scientific, selection, session);
+                            });
                 } finally {
                     if (stopBeforeNext(id, storageStop)) predictive.requestStop(id);
                     drainPredictive(id, next, preparedResult);

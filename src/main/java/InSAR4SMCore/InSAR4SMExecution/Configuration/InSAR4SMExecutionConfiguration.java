@@ -35,6 +35,15 @@ public class InSAR4SMExecutionConfiguration {
             DEFAULT_MINIMUM_DRY_ACQUISITIONS;
 
     private int parallelWorkers = 1;
+    private String jobName;
+
+    public String getJobName() {
+        return jobName;
+    }
+
+    public void setJobName(String jobName) {
+        this.jobName = jobName == null ? null : jobName.strip();
+    }
 
     public InSAR4SMExecutionConfiguration() {
     }
@@ -177,6 +186,7 @@ public class InSAR4SMExecutionConfiguration {
                 satelliteMission
         );
         copy.setParallelWorkers(parallelWorkers);
+        copy.setJobName(jobName);
         return copy;
     }
 }

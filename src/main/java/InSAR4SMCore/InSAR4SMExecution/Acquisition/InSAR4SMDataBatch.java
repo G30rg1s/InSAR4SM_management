@@ -6,6 +6,14 @@ import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
+import java.util.Comparator;
+import InSAR4SMCore.InSAR4SMExecution.Acquisition.DryAcquisitionSearchService.TrackAssessment;
+import InSAR4SMCore.InSAR4SMExecution.Acquisition.InSAR4SMDataBatchService.BatchInputs;
+import InSAR4SMCore.InSAR4SMExecution.Acquisition.InSAR4SMDataBatchService.CoverageAssessment;
 
 public class InSAR4SMDataBatch {
 
@@ -58,6 +66,62 @@ public class InSAR4SMDataBatch {
 
     private final Set<Long> processedAoiIds =
             new LinkedHashSet<>();
+
+    private List<Path> importedFiles = List.of();
+    private record Checked(BatchInputs inputs, String code, String image, CoverageAssessment assessment) {}
+    private final Map<Long, Checked> checks = new HashMap<>();
+
+    synchronized void setImportedFiles(List<Path> files) {
+        ensureNoActiveAois();
+        if (status != Status.ACQUIRING) throw new IllegalStateException("Batch is not acquiring");
+        importedFiles = List.copyOf(files);
+    }
+
+    synchronized List<Path> importedFiles() { return importedFiles; }
+
+    synchronized CoverageAssessment checked(long id, BatchInputs inputs, String code, String image) {
+        Checked check = checks.get(id);
+        return check != null && check.inputs().equals(inputs) && Objects.equals(check.code(), code)
+                && Objects.equals(check.image(), image) ? check.assessment() : null;
+    }
+
+    synchronized void remember(long id, BatchInputs inputs, String code, String image, CoverageAssessment assessment) {
+        if (assessment.fullyCovered()) {
+            markFullyCovered(id);
+            if (!processedAoiIds.contains(id)) checks.put(id, new Checked(inputs, code, image, assessment));
+        } else {
+            removeCandidate(id);
+        }
+    }
+
+    public enum TrackOutcome { SUCCESS, INSUFFICIENT_DATA }
+    private final Map<String, Map<Long, TrackOutcome>> outcomes = new HashMap<>();
+
+    public synchronized void recordTrackOutcome(long aoiId, String trackId, TrackOutcome outcome) {
+        ensureMutable();
+        validateAoiId(aoiId);
+        if (trackId == null || trackId.isBlank()) throw new IllegalArgumentException("Track ID is required");
+        outcomes.computeIfAbsent(trackId, key -> new HashMap<>())
+                .put(aoiId, Objects.requireNonNull(outcome));
+    }
+
+    public synchronized List<TrackAssessment> rankEligibleTracks(List<TrackAssessment> eligible) {
+        Map<String, Integer> successes = new HashMap<>();
+        Map<String, Integer> failures = new HashMap<>();
+        outcomes.forEach((track, observations) -> observations.values().forEach(outcome ->
+                (outcome == TrackOutcome.SUCCESS ? successes : failures).merge(track, 1, Integer::sum)));
+        return eligible.stream().sorted(Comparator.comparingInt(TrackAssessment::getDryAcquisitionCount)
+                .reversed().thenComparing(Comparator.comparingInt(TrackAssessment::getTotalAcquisitionCount).reversed())
+                .thenComparingInt(t -> -successes.getOrDefault(t.trackId(), 0))
+                .thenComparingInt(t -> failures.getOrDefault(t.trackId(), 0))
+                .thenComparing(TrackAssessment::trackId)).toList();
+    }
+
+    public synchronized Map<String, Map<Long, TrackOutcome>> trackHistory() {
+        Map<String, Map<Long, TrackOutcome>> snapshot = new HashMap<>();
+        outcomes.forEach((track, observations) -> snapshot.put(track, Map.copyOf(observations)));
+        return Map.copyOf(snapshot);
+    }
 
     // In-memory leases; durable reservations belong to the scheduler/repository.
     private final Set<Long> activeAoiIds = new LinkedHashSet<>();
@@ -394,6 +458,7 @@ public class InSAR4SMDataBatch {
         validateAoiId(aoiId);
 
         ensureMutable();
+        checks.remove(aoiId);
 
         if (processedAoiIds.contains(aoiId)) {
             return;
@@ -414,6 +479,7 @@ public class InSAR4SMDataBatch {
         validateAoiId(aoiId);
 
         ensureMutable();
+        checks.remove(aoiId);
 
         if (processedAoiIds.contains(aoiId)) {
             return;
@@ -434,6 +500,7 @@ public class InSAR4SMDataBatch {
         validateAoiId(aoiId);
 
         ensureMutable();
+        checks.remove(aoiId);
 
         if (!fullyCoveredAoiIds.contains(aoiId)) {
 
@@ -459,6 +526,7 @@ public class InSAR4SMDataBatch {
         validateAoiId(aoiId);
 
         ensureMutable();
+        checks.remove(aoiId);
 
         fullyCoveredAoiIds.remove(aoiId);
 
@@ -543,6 +611,7 @@ public class InSAR4SMDataBatch {
         ensureMutable();
         ensureNoActiveAois();
 
+        checks.clear();
         fullyCoveredAoiIds.clear();
 
         partiallyCoveredAoiIds.clear();
@@ -593,12 +662,15 @@ public class InSAR4SMDataBatch {
 
         sarAvailable = false;
 
+        checks.clear();
         fullyCoveredAoiIds.clear();
 
         partiallyCoveredAoiIds.clear();
 
         uncoveredAoiIds.clear();
 
+        importedFiles = List.of();
+        outcomes.clear();
         status = Status.CLEANED;
 
         completedAt = Instant.now();

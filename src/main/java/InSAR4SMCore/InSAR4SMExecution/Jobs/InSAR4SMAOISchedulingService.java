@@ -334,7 +334,7 @@ public class InSAR4SMAOISchedulingService {
                 if (blocked.seed() || !pending(current)) break;
                 group.add(select(state, current, false));
             }
-            while (group.size() < limit) {
+            while (true) {
                 var candidate = nextCandidate(jobId, targetDate, state);
                 if (candidate.isEmpty()) break;
                 group.add(candidate.orElseThrow());

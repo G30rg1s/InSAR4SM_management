@@ -13,6 +13,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.BooleanSupplier;
+import java.util.concurrent.CancellationException;
 
 @Service
 public class InSAR4SMDataBatchService {
@@ -22,11 +24,15 @@ public class InSAR4SMDataBatchService {
     private final SARExecutionService sarService;
     private final InSAR4SMPythonEventParser eventParser;
 
+    private final InSAR4SMLocalBatchReuseService reuse;
+
     public InSAR4SMDataBatchService(
             DEMExecutionService demService,
             ERA5ExecutionService era5Service,
             SARExecutionService sarService,
-            InSAR4SMPythonEventParser eventParser) {
+            InSAR4SMPythonEventParser eventParser,
+            InSAR4SMLocalBatchReuseService reuse) {
+        this.reuse = Objects.requireNonNull(reuse);
         this.demService = demService;
         this.era5Service = era5Service;
         this.sarService = sarService;
@@ -81,6 +87,15 @@ public class InSAR4SMDataBatchService {
             InSAR4SMDataBatch batch, String executionId, String batchAoiFile,
             Instant start, Instant end, int marginMeters, int minimumTotalAcquisitions,
             String pinnedImageId, UUID authenticationSessionId, Consumer<String> logConsumer) {
+        return acquireBatch(batch, executionId, batchAoiFile, start, end, marginMeters,
+                minimumTotalAcquisitions, pinnedImageId, authenticationSessionId, logConsumer, () -> false);
+    }
+
+    public BatchInputs acquireBatch(
+            InSAR4SMDataBatch batch, String executionId, String batchAoiFile,
+            Instant start, Instant end, int marginMeters, int minimumTotalAcquisitions,
+            String pinnedImageId, UUID authenticationSessionId, Consumer<String> logConsumer,
+            BooleanSupplier stop) {
         Objects.requireNonNull(batch);
         Objects.requireNonNull(logConsumer);
         start = Objects.requireNonNull(start).truncatedTo(ChronoUnit.SECONDS);
@@ -98,20 +113,36 @@ public class InSAR4SMDataBatchService {
             batch.setEra5Available(false);
             batch.setSarAvailable(false);
             try {
-            PythonEvent sar = requireCompleted(sarService.acquireBatch(executionId, id, aoi,
-                    batchAoiFile, start, end, marginMeters, minimumTotalAcquisitions,
-                    pinnedImageId, authenticationSessionId, logConsumer), "nisar-batch-acquire", id, aoi);
-            List<String> chips = readChipFiles(sar, id);
-            Instant era5End = resolveEra5End(sar, chips, start, end);
-            batch.setSarAvailable(true);
-            requireCompleted(demService.acquireBatch(executionId, id, aoi, batchAoiFile,
-                    marginMeters, pinnedImageId, logConsumer), "dem-batch-acquire", id, aoi);
-            batch.setDemAvailable(true);
-            requireCompleted(era5Service.acquireBatch(executionId, id, aoi, batchAoiFile,
-                    start, era5End, pinnedImageId, authenticationSessionId, logConsumer), "era5-batch-acquire", id, aoi);
-            batch.setEra5Available(true);
-            batch.markReady();
-            return new BatchInputs(id, start, end, marginMeters, minimumTotalAcquisitions, chips, era5End);
+                reuse.releaseCopies(batch);
+                var local = reuse.tryReuse(batch, start, end, marginMeters, minimumTotalAcquisitions, stop,
+                        candidate -> probe(candidate, executionId, aoi, pinnedImageId, logConsumer, stop));
+                if (local.isPresent()) {
+                    BatchInputs candidate = local.get().inputs();
+                    batch.setHistoricalPeriod(candidate.start(), candidate.end());
+                    batch.setDemAvailable(true);
+                    batch.setEra5Available(true);
+                    batch.setSarAvailable(true);
+                    batch.markReady();
+                    batch.remember(batch.getInitialAoiId(), candidate, aoi, pinnedImageId, local.get().coverage());
+                    return candidate;
+                }
+                checkStop(stop);
+                PythonEvent sar = requireCompleted(sarService.acquireBatch(executionId, id, aoi,
+                        batchAoiFile, start, end, marginMeters, minimumTotalAcquisitions,
+                        pinnedImageId, authenticationSessionId, logConsumer), "nisar-batch-acquire", id, aoi);
+                List<String> chips = readChipFiles(sar, id);
+                Instant era5End = resolveEra5End(sar, chips, start, end);
+                batch.setSarAvailable(true);
+                checkStop(stop);
+                requireCompleted(demService.acquireBatch(executionId, id, aoi, batchAoiFile,
+                        marginMeters, pinnedImageId, logConsumer), "dem-batch-acquire", id, aoi);
+                batch.setDemAvailable(true);
+                checkStop(stop);
+                requireCompleted(era5Service.acquireBatch(executionId, id, aoi, batchAoiFile,
+                        start, era5End, pinnedImageId, authenticationSessionId, logConsumer), "era5-batch-acquire", id, aoi);
+                batch.setEra5Available(true);
+                batch.markReady();
+                return new BatchInputs(id, start, end, marginMeters, minimumTotalAcquisitions, chips, era5End);
             } catch (RuntimeException exception) {
                 batch.markFailed();
                 throw exception;
@@ -144,19 +175,34 @@ public class InSAR4SMDataBatchService {
             long aoiId, String aoiCode, String pinnedImageId, Consumer<String> logConsumer) {
         validateActiveBatch(batch, inputs);
         if (aoiId <= 0) throw new IllegalArgumentException("Invalid AOI ID.");
+        CoverageAssessment assessment = batch.checked(aoiId, inputs, aoiCode, pinnedImageId);
+        if (assessment == null) {
+            assessment = probe(inputs, executionId, aoiCode, pinnedImageId, logConsumer, () -> false);
+            batch.remember(aoiId, inputs, aoiCode, pinnedImageId, assessment);
+        }
+        return assessment;
+    }
+
+    private static void checkStop(BooleanSupplier stop) {
+        if (Thread.currentThread().isInterrupted() || stop.getAsBoolean())
+            throw new CancellationException("Batch acquisition stopped");
+    }
+
+    private CoverageAssessment probe(BatchInputs inputs, String executionId, String aoiCode,
+                                     String pinnedImageId, Consumer<String> logConsumer, BooleanSupplier stop) {
+        checkStop(stop);
         UUID id = inputs.batchId();
         PythonEvent dem = requireCompleted(demService.assessBatchCoverage(executionId, id, aoiCode,
                 inputs.marginMeters(), pinnedImageId, logConsumer), "dem-batch-coverage", id, aoiCode);
+        checkStop(stop);
         PythonEvent era5 = requireCompleted(era5Service.assessBatchCoverage(executionId, id, aoiCode,
                 inputs.start(), inputs.era5End(), pinnedImageId, logConsumer), "era5-batch-coverage", id, aoiCode);
+        checkStop(stop);
         PythonEvent sar = requireCompleted(sarService.assessBatchCoverage(executionId, id, aoiCode,
                 inputs.start(), inputs.end(), inputs.marginMeters(), inputs.minimumTotalAcquisitions(),
                 inputs.chipFiles(), pinnedImageId, logConsumer), "nisar-batch-coverage", id, aoiCode);
-        CoverageAssessment assessment = new CoverageAssessment(coverage(dem), coverage(era5),
+        return new CoverageAssessment(coverage(dem), coverage(era5),
                 coverage(sar), dem, era5, sar);
-        if (assessment.fullyCovered()) batch.markFullyCovered(aoiId);
-        else batch.removeCandidate(aoiId);
-        return assessment;
     }
 
     public LocalInputs prepareFromBatch(

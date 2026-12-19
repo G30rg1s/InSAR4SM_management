@@ -65,8 +65,23 @@ public class InSAR4SMBatchCoverageService {
                 return new Assessment(Status.ALREADY_ACTIVE_OR_PROCESSED, null, null);
             }
         }
+        try {
+            return assessReserved(batch, inputs, aoiId, aoiCode, minimumDryAcquisitions,
+                    pinnedImageId, evaluator, stopRequested, log);
+        } finally {
+            batch.releaseAoi(aoiId);
+        }
+    }
+
+    public Assessment assessReserved(InSAR4SMDataBatch batch, BatchInputs inputs,
+            long aoiId, String aoiCode, int minimumDryAcquisitions, String pinnedImageId,
+            DryEvaluator evaluator, BooleanSupplier stopRequested, Consumer<String> log) throws Exception {
+        if (!batch.getActiveAoiIds().contains(aoiId)) {
+            throw new IllegalStateException("Candidate must be reserved before screening");
+        }
         boolean eligible = false;
         try {
+            checkStop(stopRequested);
             String executionId = UUID.randomUUID().toString();
             CoverageAssessment coverage = batchService.assessBatchCoverageReserved(
                     batch, inputs, executionId, aoiId, aoiCode, pinnedImageId, log);
@@ -82,11 +97,7 @@ public class InSAR4SMBatchCoverageService {
             return new Assessment(eligible ? Status.ELIGIBLE : Status.INSUFFICIENT_DRY,
                     coverage, dry);
         } finally {
-            try {
-                if (!eligible) batch.removeCandidate(aoiId);
-            } finally {
-                batch.releaseAoi(aoiId);
-            }
+            if (!eligible) batch.removeCandidate(aoiId);
         }
     }
 

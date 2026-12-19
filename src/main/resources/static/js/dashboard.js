@@ -1101,7 +1101,7 @@ document.addEventListener('DOMContentLoaded', () => {
         restoreMap();
         originalShowPanel(name);
         if (name === 'execution') refreshExecution();
-        if (name === 'results') loadDailyResults();
+        if (name === 'results') { loadDailyResults(); if ($('res-country')?.value) browseResults(); }
         if (name === 'management') refreshManagement();
     };
     document.querySelectorAll('.nav').forEach(button => {
@@ -1196,6 +1196,7 @@ document.addEventListener('DOMContentLoaded', () => {
         disable('exec-aoi-code', !geoReady() || lookupBusy || executionBusy);
         disable('exec-aoi-add', !geoReady() || lookupBusy || executionBusy);
         disable('exec-clear-selection', executionBusy || !count);
+        disable('exec-run-again', executionBusy || !startReady() || !job || !terminal.has(status) || !(job.totalAois > 0));
         disable('exec-start', executionBusy || lookupBusy || !startReady() || !count || state.countryPending);
         disable('exec-pause', executionBusy || status !== 'RUNNING');
         disable('exec-resume', !canResume || resumeNeedsCredentials);
@@ -1332,7 +1333,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function validWorkerCount(w) { return Number.isSafeInteger(w) && w >= 1 && w <= 2147483647; }
     function configurationAllowed() {
         const w = configurationWorkers();
-        return Boolean(configurationDraft && !configurationBusy && startReady() &&
+        return Boolean(configurationDraft && !configurationBusy && startReady() && (!configurationDraft.rerunId || (chosenJob === configurationDraft.rerunId && terminal.has(job?.status))) &&
             validWorkerCount(w) && w <= (resourceAssessment?.recommendation?.maximumWorkers ?? 0));
     }
     function configurationMessage(text, tone = '') {
@@ -1468,7 +1469,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const draft = configurationDraft, parallelWorkers = configurationWorkers();
         closeConfiguration();
         executionAction(() => withNewCredentials(async sid => {
-            const accepted = await request(jobApi, 'POST', {
+            const accepted = draft.rerunId ? await request(jobApi + '/' + draft.rerunId + '/run-again', 'POST', {authenticationSessionId: sid, workers: parallelWorkers, jobName: draft.configuration.jobName}) : await request(jobApi, 'POST', {
                 authenticationSessionId: sid, executionScope: 'SELECTED_AOIS', aoiIds: draft.aoiIds,
                 configuration: {...draft.configuration, parallelWorkers}
             });
@@ -1478,15 +1479,30 @@ document.addEventListener('DOMContentLoaded', () => {
             put('exec-message', 'Execution accepted.');
         }));
     });
+    bind('exec-run-again', 'click', () => {
+        if ($('exec-run-again').disabled || configurationDialog.open) return;
+        const jobName = $('exec-job-name').value.trim();
+        if (!jobName || /[\x00-\x1f\x7f-\x9f]/.test(jobName)) { put('exec-message', 'Enter a valid name for the new job.'); $('exec-job-name').focus(); return; }
+        if (!$('exec-form').reportValidity()) return;
+        configurationDraft = {rerunId: chosenJob, configuration: {jobName}};
+        put('cfg-title', 'Run Again — Execution Configuration');
+        put('cfg-start', 'Run Again');
+        configurationDialog.showModal();
+        refreshConfiguration(true);
+    });
     bind('exec-form', 'submit', event => {
         event.preventDefault();
         if ($('exec-start').disabled || configurationDialog.open) return;
+        const jobName = $('exec-job-name').value.trim();
+        if (!jobName || /[\x00-\x1f\x7f-\x9f]/.test(jobName)) { put('exec-message', 'Enter a valid job name.'); $('exec-job-name').focus(); return; }
         const aoiIds = [...state.selected];
         const mode = $('exec-date-mode').value;
         const target = mode === 'FIXED_DATE' ? $('exec-date').value : null;
         if (mode === 'FIXED_DATE' && !target) { put('exec-message', 'Choose a fixed date.'); return; }
         if (!aoiIds.length || !$('exec-form').reportValidity()) return;
-        configurationDraft = {aoiIds, configuration: {satelliteMission: 'NISAR', targetDateMode: mode,
+        put('cfg-title', 'Execution Configuration');
+        put('cfg-start', 'Start Execution');
+        configurationDraft = {aoiIds, configuration: {jobName, satelliteMission: 'NISAR', targetDateMode: mode,
             targetDate: target, minimumDryAcquisitions: Number($('exec-min').value)}};
         configurationDialog.showModal();
         refreshConfiguration(true);
@@ -1572,7 +1588,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const select = $('exec-jobs');
             if (chosenJob && !individualJobs.some(j => j.id === chosenJob)) chooseJob('');
             if (!chosenJob && individualJobs.length) chooseJob((individualJobs.find(j => !terminal.has(j.status)) || individualJobs[0]).id);
-            select.replaceChildren(new Option('Select job', ''), ...individualJobs.map(j => new Option(j.id + ' · ' + j.status, j.id)));
+            select.replaceChildren(new Option('Select job', ''), ...individualJobs.map(j => new Option((j.jobName || j.configuration?.jobName || j.id) + ' · ' + j.status, j.id)));
             select.value = chosenJob;
             if (!chosenJob) return;
 
@@ -1591,9 +1607,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 fmt(j.completedAois) + ' complete · ' + fmt(j.failedAois) + ' failed · ' +
                 fmt(j.insufficientAois) + ' insufficient · ' + fmt(j.cancelledAois) + ' cancelled');
             clear('exec-aois');
-            for (const a of aois) row('exec-aois', [a.aoiCode, a.status, a.stage, dailyDate(a.targetDate)], {
-                label: 'Inspect', run: () => { manualDetail = true; detailAoi = a.aoiId; refreshExecution(); }
-            });
+            for (const a of aois) row('exec-aois', [a.aoiCode, a.status, a.stage, dailyDate(a.targetDate)]);
             nextCursor = aois.length === 100 ? aois.at(-1).sequenceNumber : null;
             disable('exec-next', nextCursor == null);
             disable('exec-prev', !cursors.length);
@@ -1603,35 +1617,6 @@ document.addEventListener('DOMContentLoaded', () => {
             if (active) activeAois.set(active.aoiId, active);
             put('exec-running-aoi', activeAois.size ? 'Active AOIs (current page and reported active AOI): ' +
                 [...activeAois.values()].map(a => a.aoiCode + ' · ' + a.stage).join(' | ') : 'No AOI currently reported running.');
-            if (!manualDetail) detailAoi = active?.aoiId ?? null;
-            if (detailAoi == null) {
-                put('exec-progress-title', 'Select an AOI to inspect its progress.');
-                put('exec-progress-text', 'No AOI currently running.');
-                meter('exec-progress-meter', null);
-                clear('exec-history');
-            } else {
-                const aoiId = detailAoi;
-                const base = jobApi + '/' + id + '/aois/' + aoiId;
-                const [p, history, events] = await Promise.all([
-                    request(base + '/progress'), request(base + '/history?limit=100'), request(base + '/progress/history?limit=100')
-                ]);
-                if (token !== epoch || detailAoi !== aoiId) return;
-                const v = p.progress;
-                put('exec-progress-title', 'AOI ' + aoiId + (v ? ' · ' + v.stage + ' · ' + v.eventStatus : ''));
-                meter('exec-progress-meter', v?.progressPercent);
-                put('exec-progress-text', v ? [
-                    'Progress: ' + fmt(v.progressPercent) + (v.progressPercent == null ? '' : '%'),
-                    'Bytes: ' + size(v.downloadedBytes) + ' / ' + size(v.totalBytes),
-                    'Speed: ' + (v.downloadSpeedBytesPerSecond == null ? '—' : size(v.downloadSpeedBytesPerSecond) + '/s'),
-                    'Elapsed: ' + duration(v.elapsedSeconds), v.trackId ? 'Track: ' + v.trackId : ''
-                ].filter(Boolean).join(' · ') : 'No measured progress.');
-                clear('exec-history');
-                for (const event of [...history, ...events].sort((a, b) =>
-                    new Date(a.recorded_at ?? a.recordedAt) - new Date(b.recorded_at ?? b.recordedAt))) {
-                    row('exec-history', [dateTime(event.recorded_at ?? event.recordedAt), event.stage,
-                        event.status ?? event.event_status ?? event.eventStatus, event.message]);
-                }
-            }
             const sid = sessions.get(id);
             if (terminal.has(j.status)) { sessions.delete(id); missingSessions.delete(id); }
             else if (sid) {
@@ -1720,8 +1705,95 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         ctx.lineWidth = 1;
     }
+    let resultsMap, resultsLayer;
+    function openResultHistory(code) {
+        $('res-form').elements.aoiCode.value = code;
+        resultFilters = readResultFilters(); resultOffset = 0; loadDailyResults();
+    }
+    async function renderResultsMap(items, token) {
+        const host = $('res-map');
+        if (!host) return;
+        if (!window.L) { put('res-map-message', 'Leaflet unavailable. Use the results table.'); return; }
+        host.hidden = false;
+        if (!resultsMap) {
+            resultsMap = L.map(host, {preferCanvas: true, maxZoom: 16, attributionControl: false});
+            resultsMap.fitBounds(EUROPE_VIEW);
+            resultsLayer = L.featureGroup().addTo(resultsMap);
+        }
+        resultsMap.invalidateSize({pan: false});
+        resultsLayer.clearLayers();
+        const locations = await Promise.allSettled(items.map(a => api('/aois/by-code?' + new URLSearchParams({code: a.aoiCode}))));
+        if (token !== browseSeq) return;
+        let count = 0;
+        locations.forEach((entry, i) => {
+            if (entry.status !== 'fulfilled') return;
+            const loc = entry.value, b = loc.bounds, code = items[i].aoiCode;
+            let layer;
+            if (b && [b.south,b.west,b.north,b.east].every(Number.isFinite)) {
+                layer = L.rectangle([[b.south,b.west],[b.north,b.east]], {color: colors.aoi, weight: 1, fillOpacity: .5});
+            } else if ([loc.lat,loc.lon].every(Number.isFinite)) {
+                layer = L.circleMarker([loc.lat,loc.lon], {radius: 5, color: colors.aoi});
+            } else return;
+            const tip = document.createElement('span'); tip.textContent = code;
+            layer.bindTooltip(tip).on('click', () => openResultHistory(code)).addTo(resultsLayer); count++;
+        });
+        if (count) resultsMap.fitBounds(resultsLayer.getBounds(), {padding: [20,20], maxZoom: 13});
+        put('res-map-message', count + ' / ' + items.length + ' processed AOIs on this page. Click an AOI to view history.');
+    }
+    let browseOffset = 0, browseSeq = 0, boundarySeq = 0, countriesReady = false;
+    async function loadResultCountries() {
+        if (countriesReady) return;
+        const data = await api('/countries');
+        const select = $('res-country');
+        select.replaceChildren(new Option('Select country', ''));
+        for (const f of [...data.features].sort((a,b) => a.properties.name.localeCompare(b.properties.name)))
+            select.append(new Option(f.properties.name, f.properties.code));
+        countriesReady = true;
+    }
+    async function resultBoundaries(parent, depth) {
+        const token = ++boundarySeq, country = $('res-country').value, host = $('res-boundaries');
+        while (host.children.length > depth) host.lastElementChild.remove();
+        if (!country) return;
+        try {
+            const options = await api('/administrative/' + encodeURIComponent(country) + '/children' +
+                (parent ? '?' + new URLSearchParams({parentId: parent}) : ''));
+            if (token !== boundarySeq || !options.length) return;
+            const label = document.createElement('label'), select = document.createElement('select');
+            label.append(administrativeLabel(options), select);
+            select.append(new Option('All', ''));
+            for (const o of options) select.append(new Option(o.name || o.nameEnglish || o.id, o.id));
+            select.onchange = () => { if (select.value) resultBoundaries(select.value, depth + 1); else { ++boundarySeq; while (host.children.length > depth + 1) host.lastElementChild.remove(); } browseOffset = 0; browseResults(); };
+            host.append(label);
+        } catch (e) { if (token === boundarySeq) put('res-browse-message', e.message); }
+    }
+    async function browseResults() {
+        const token = ++browseSeq, country = $('res-country').value;
+        resultsLayer?.clearLayers(); put('res-map-message', '');
+        clear('res-browse-body'); disable('res-browse-prev', true); disable('res-browse-next', true);
+        if (!country) { put('res-browse-message', 'Select a country.'); return; }
+        const f = readResultFilters(), q = new URLSearchParams({countryCode: country, limit: '50', offset: String(browseOffset)});
+        const ids = [...$('res-boundaries').querySelectorAll('select')].map(x => x.value).filter(Boolean);
+        if (ids.length) q.set('boundaryId', ids.at(-1));
+        if (f.from) q.set('acquisitionFrom', f.from);
+        if (f.to) q.set('acquisitionTo', f.to);
+        try {
+            const page = await request(resultApi + '/daily/aois?' + q);
+            if (token !== browseSeq) return;
+            for (const a of page.items) row('res-browse-body', [a.aoiCode, a.firstAcquisitionDate, a.lastAcquisitionDate, a.dailyCount], {
+                label: 'View', run: () => { $('res-form').elements.aoiCode.value = a.aoiCode; resultFilters = readResultFilters(); resultOffset = 0; loadDailyResults(); }
+            });
+            put('res-browse-message', page.items.length ? 'Processed AOIs · page ' + (browseOffset / 50 + 1) : 'No matching processed AOIs.');
+            disable('res-browse-prev', browseOffset === 0); disable('res-browse-next', !page.hasNext);
+            renderResultsMap(page.items, token).catch(e => { if (token === browseSeq) put('res-map-message', e.message); });
+        } catch (e) { if (token === browseSeq) put('res-browse-message', e.message); }
+    }
+    bind('res-country', 'change', () => { resultBoundaries(null, 0); browseOffset = 0; browseResults(); });
+    bind('res-browse', 'click', () => { browseOffset = 0; browseResults(); });
+    bind('res-browse-prev', 'click', () => { browseOffset = Math.max(0, browseOffset - 50); browseResults(); });
+    bind('res-browse-next', 'click', () => { browseOffset += 50; browseResults(); });
     async function loadDailyResults() {
         if (!visible('results') || !$('res-form')) return;
+        loadResultCountries().catch(e => put('res-browse-message', e.message));
         const seq = ++resultSeq;
         put('res-message', 'Loading…');
         disable('res-prev', true); disable('res-next', true);
@@ -1810,7 +1882,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (jobs.status === 'fulfilled') {
             for (const summary of jobs.value) {
                 const j = summary.job;
-                row('mgmt-jobs', [j.id, j.status, dateTime(j.createdAt), j.totalAois, j.completedAois,
+                row('mgmt-jobs', [j.jobName || j.configuration?.jobName || j.id, j.status, dateTime(j.createdAt), j.totalAois, j.completedAois,
                     j.failedAois, summary.batchCount, summary.retainedBatchCount], {
                     label: 'Inspect files', run: () => inspectJob(j.id)
                 });
@@ -1830,7 +1902,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (seq !== previewSeq) return;
             preview = data;
             $('mgmt-preview').hidden = false;
-            put('mgmt-preview-job', data.summary.job.id);
+            put('mgmt-preview-job', data.summary.job.jobName || data.summary.job.configuration?.jobName || data.summary.job.id);
             put('mgmt-preview-status', data.summary.job.status);
             put('mgmt-preview-size', size(data.estimatedReclaimableBytes));
             put('mgmt-preview-note', 'Scientific results and the aggregation ledger are preserved. ' +

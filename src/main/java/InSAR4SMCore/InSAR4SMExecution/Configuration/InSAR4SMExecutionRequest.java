@@ -170,6 +170,15 @@ public class InSAR4SMExecutionRequest {
             errors.add(
                     "Execution configuration is required."
             );
+        } else {
+            String name = configuration.getJobName();
+            if (name == null || name.codePoints().noneMatch(c ->
+                    !Character.isWhitespace(c) && !Character.isSpaceChar(c)
+                    && !Character.isISOControl(c) && Character.getType(c) != Character.FORMAT)) {
+                errors.add("Job name is required.");
+            } else if (name.codePoints().anyMatch(Character::isISOControl)) {
+                errors.add("Job name cannot contain control characters.");
+            }
         }
 
         return List.copyOf(errors);

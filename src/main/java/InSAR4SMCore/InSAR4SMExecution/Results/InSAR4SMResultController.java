@@ -466,6 +466,23 @@ public class InSAR4SMResultController {
                 .body(configuration);
     }
 
+    @GetMapping("/daily/aois")
+    public ResponseEntity<InSAR4SMResultService.DailyAoiPage> getDailyAois(
+            @RequestParam("countryCode") String countryCode,
+            @RequestParam(name = "boundaryId", required = false) Long boundaryId,
+            @RequestParam(name = "acquisitionFrom", required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate acquisitionFrom,
+            @RequestParam(name = "acquisitionTo", required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate acquisitionTo,
+            @RequestParam(name = "limit", defaultValue = "50") int limit,
+            @RequestParam(name = "offset", defaultValue = "0") int offset) throws Exception {
+        validatePagination(limit, offset);
+        validateDateRange(acquisitionFrom, acquisitionTo);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(resultService.findDailyAois(countryCode, boundaryId, acquisitionFrom,
+                        acquisitionTo, limit, offset));
+    }
+
     /** Daily scientific results, independent of temporary files and job history. */
     @GetMapping("/daily/aoi/{aoiId}")
     public ResponseEntity<List<InSAR4SMResult.DailyAggregate>> getDailyAoiResults(

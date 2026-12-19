@@ -21,6 +21,10 @@ import InSAR4SMCore.InSAR4SMExecution.Results
 import InSAR4SMCore.InSAR4SMExecution.Results
         .InSAR4SMResultRepository.ResultsSummary;
 
+import InSAR4SMCore.InSAR4SMExecution.Results.InSAR4SMResultRepository.DailyAoi;
+import InSAR4SMCore.InSAR4SMWebInterface.DashboardGeography;
+import InSAR4SMCore.InSAR4SMWebInterface.DashboardStore;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import InSAR4SMCore.InSAR4SMExecution.Results.InSAR4SMResult.SampleKind;
@@ -56,10 +60,14 @@ public class InSAR4SMResultService {
     private final JdbcTemplate managementJdbc;
 
     private final Path sharedRoot;
+    private final DashboardGeography geography;
+    private final DashboardStore store;
 
     public InSAR4SMResultService(
             InSAR4SMResultRepository repository,
             JdbcTemplate managementJdbc,
+            DashboardGeography geography,
+            DashboardStore store,
 
             @Value("${insar4sm.execution.management-data-directory:/app/data}")
             String sharedDataDirectory) {
@@ -67,6 +75,8 @@ public class InSAR4SMResultService {
         this.repository = repository;
 
         this.managementJdbc = managementJdbc;
+        this.geography = geography;
+        this.store = store;
 
         this.sharedRoot = Path.of(sharedDataDirectory)
                 .toAbsolutePath()
@@ -704,6 +714,46 @@ public class InSAR4SMResultService {
                 limit,
                 offset
         );
+    }
+
+    public record DailyAoiPage(List<DailyAoi> items, int limit, int offset, boolean hasNext) {
+        public DailyAoiPage {
+            items = List.copyOf(items);
+        }
+    }
+
+    public DailyAoiPage findDailyAois(String countryCode, Long boundaryId, LocalDate from,
+                                      LocalDate to, int limit, int offset) throws Exception {
+        String country = normalizeCode(countryCode);
+        if (country == null) throw new IllegalArgumentException("Select a country.");
+        validateCode(country, 2);
+        if (limit < 1 || limit > 1000 || offset < 0)
+            throw new IllegalArgumentException("Invalid page size or offset.");
+        if (from != null && to != null && from.isAfter(to))
+            throw new IllegalArgumentException("Invalid acquisition date range.");
+
+        List<Long> candidates;
+        if (boundaryId == null) {
+            candidates = store.idsInCountry(geography.countryWkt(country));
+        } else {
+            if (boundaryId <= 0) throw new IllegalArgumentException("Invalid administrative boundary ID.");
+            String administrativeCountry = switch (country) {
+                case "GR" -> "EL";
+                case "GB" -> "UK";
+                default -> country;
+            };
+            Boolean matches = managementJdbc.queryForObject("""
+                    SELECT EXISTS (SELECT 1 FROM administrative_boundaries
+                                   WHERE id = ? AND country_code = ?)
+                    """, Boolean.class, boundaryId, administrativeCountry);
+            if (!Boolean.TRUE.equals(matches))
+                throw new IllegalArgumentException("Boundary does not belong to the selected country.");
+            candidates = store.idsInAdministrativeBoundary(boundaryId);
+        }
+
+        List<DailyAoi> rows = repository.findDailyAois(candidates, from, to, limit, offset);
+        return new DailyAoiPage(rows.subList(0, Math.min(limit, rows.size())),
+                limit, offset, rows.size() > limit);
     }
 
     public List<InSAR4SMResult.DailyAggregate> findDailyAggregates(

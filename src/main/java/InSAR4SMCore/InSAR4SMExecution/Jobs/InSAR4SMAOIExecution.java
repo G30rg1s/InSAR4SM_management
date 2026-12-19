@@ -8,6 +8,10 @@ public record InSAR4SMAOIExecution(UUID jobId, long aoiId, String aoiCode,
         long sequenceNumber, InSAR4SMExecutionStatus status, Stage stage,
         LocalDate targetDate, Instant startedAt, Instant updatedAt, Instant completedAt,
         String message) {
-    public enum Stage { QUEUED, AOI_PREPARATION, SOILGRIDS, AUTHENTICATION, DEM,
-        ERA5, SAR, DRY_ACQUISITIONS, PROCESSING, VALIDATION, RESULTS, FINISHED }
+    public enum Stage {
+        QUEUED, AOI_PREPARATION, SOILGRIDS, AUTHENTICATION, DEM,
+        ERA5, SAR, DRY_ACQUISITIONS, PROCESSING, VALIDATION, RESULTS, FINISHED,
+        BATCH_PREPARATION, LOCAL_BATCH_REUSE, COVERAGE_CHECK,
+        READY, WAITING_FOR_BATCH, PREDICTIVE_ACQUISITION
+    }
 }

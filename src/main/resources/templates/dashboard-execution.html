@@ -39,6 +39,9 @@
         <strong>NISAR (HH)</strong>
         <input id="exec-mission" type="hidden" value="NISAR">
       </div>
+      <label>Job name
+        <input id="exec-job-name" type="text" required autocomplete="off">
+      </label>
       <label>Target date mode
         <select id="exec-date-mode">
           <option value="CURRENT_DATE">Current date per AOI</option>
@@ -99,9 +102,10 @@
       <button id="exec-pause" class="secondary" type="button" disabled>Pause execution</button>
       <button id="exec-resume" class="secondary" type="button" disabled>Resume</button>
       <button id="exec-retry" class="secondary" type="button" disabled>Retry failed AOIs</button>
+      <button id="exec-run-again" class="secondary" type="button" disabled>Run Again</button>
       <button id="exec-cancel" class="secondary" type="button" disabled>Cancel</button>
     </div>
-    <p class="small muted">Retry requires provider credentials. Resume keeps the original image by default; retry normally uses the current image. Compatible retained files can be reused.</p>
+    <p class="small muted">Run Again creates a new job with the selected job’s AOIs and scientific settings, using the new job name and worker count. Retry requires provider credentials. Resume keeps the original image by default; retry normally uses the current image. Compatible retained files can be reused.</p>
     <p id="exec-job-status" role="status">No job selected.</p>
     <div class="exec-active-operations">
       <h3>Active AOIs</h3>
@@ -111,7 +115,7 @@
     <p id="exec-job-counts" class="small muted"></p>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>AOI</th><th>Status</th><th>Stage</th><th>Target date</th><th>Details</th></tr></thead>
+        <thead><tr><th>AOI</th><th>Status</th><th>Stage</th><th>Target date</th></tr></thead>
         <tbody id="exec-aois"></tbody>
       </table>
     </div>
@@ -122,17 +126,5 @@
     </div>
   </article>
 
-  <article class="card">
-    <h2>AOI progress</h2>
-    <p id="exec-progress-title">Select an AOI to inspect its progress.</p>
-    <progress id="exec-progress-meter" max="100" aria-label="Measured stage progress"></progress>
-    <p id="exec-progress-text" class="small muted">No measured progress.</p>
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>Time</th><th>Stage</th><th>Status</th><th>Message</th></tr></thead>
-        <tbody id="exec-history"></tbody>
-      </table>
-    </div>
-  </article>
   <template th:replace="~{dashboard-execution-configuration :: executionConfiguration}"></template>
 </section>

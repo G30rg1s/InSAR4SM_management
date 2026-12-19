@@ -254,6 +254,21 @@ public class InSAR4SMExecutionController {
         );
     }
 
+    public record RunAgainRequest(UUID authenticationSessionId,
+                                  Integer workers, String jobName) {}
+
+    @PostMapping("/{id}/run-again")
+    public ResponseEntity<?> runAgain(@PathVariable UUID id,
+                                      @RequestBody RunAgainRequest request) {
+        if (request == null || request.authenticationSessionId() == null
+                || request.workers() == null || request.workers() < 1
+                || request.jobName() == null || request.jobName().isBlank()) {
+            throw new IllegalArgumentException("Authentication, workers and job name are required.");
+        }
+        return response(service.runAgain(id, request.authenticationSessionId(),
+                request.workers(), request.jobName()), HttpStatus.ACCEPTED);
+    }
+
     @PostMapping("/{id}/cancel")
     public ResponseEntity<?> cancel(
             @PathVariable UUID id) {

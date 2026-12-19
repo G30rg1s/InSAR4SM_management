@@ -84,8 +84,9 @@ public class InSAR4SMParallelExecutionManager {
             int cursor = 0, inFlight = 0;
             while (cursor < queue.size() || inFlight > 0) {
                 while (cursor < queue.size() && inFlight < workers) {
+                    if (!mayDispatch.getAsBoolean()) break;
                     synchronized (session) {
-                        if (session.stop || !mayDispatch.getAsBoolean()) break;
+                        if (session.stop) break;
                         var aoi = queue.get(cursor);
                         session.active.add(aoi.aoiId());
                         completion.submit(() -> {
