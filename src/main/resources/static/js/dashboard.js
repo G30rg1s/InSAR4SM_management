@@ -1270,47 +1270,21 @@ document.addEventListener('DOMContentLoaded', () => {
     configurationDialog.className = 'execution-configuration-dialog';
     configurationDialog.setAttribute('aria-labelledby', 'cfg-title');
     const configurationTemplate = $('execution-configuration-template');
-    if (configurationTemplate?.content?.querySelector('#cfg-title')) {
+    const configurationTemplateReady = Boolean(configurationTemplate?.content && [
+        'cfg-title', 'cfg-hardware', 'cfg-activity', 'cfg-workers', 'cfg-workers-help',
+        'cfg-recommendation', 'cfg-usability', 'cfg-message', 'cfg-cancel', 'cfg-refresh', 'cfg-start'
+    ].every(id => configurationTemplate.content.querySelector('#' + id)));
+    // The Thymeleaf template is the sole source of dialog markup. If it is
+    // missing or incomplete, do not allow any execution to bypass configuration.
+    if (configurationTemplateReady) {
         configurationDialog.append(configurationTemplate.content.cloneNode(true));
-    } else {
-        // Support deployments with a missing or older Thymeleaf fragment.
-        configurationDialog.innerHTML = `
-        <h2 id="cfg-title">Execution Configuration</h2>
-
-            <section aria-labelledby="cfg-hardware-title">
-                <h3 id="cfg-hardware-title"><span class="cfg-step">01</span> System Hardware</h3>
-                <p id="cfg-hardware"></p>
-            </section>
-
-            <section aria-labelledby="cfg-activity-title">
-                <h3 id="cfg-activity-title"><span class="cfg-step">02</span> Current System Activity</h3>
-                <p id="cfg-activity"></p>
-            </section>
-
-            <section aria-labelledby="cfg-parallel-title">
-                <h3 id="cfg-parallel-title"><span class="cfg-step">03</span> Parallel Execution Configuration</h3>
-                <label for="cfg-workers">
-                    Parallel workers
-                    <input id="cfg-workers" type="number" inputmode="numeric" min="1" step="1"
-                           required aria-describedby="cfg-workers-help cfg-recommendation cfg-message">
-                </label>
-                <p id="cfg-workers-help">Each worker processes one AOI at a time.</p>
-                <p id="cfg-recommendation" aria-live="polite" aria-atomic="true"></p>
-            </section>
-
-            <section aria-labelledby="cfg-usability-title">
-                <h3 id="cfg-usability-title"><span class="cfg-step">04</span> What Else Can I Do on My Computer?</h3>
-                <div id="cfg-usability" role="list" aria-labelledby="cfg-usability-title"></div>
-            </section>
-
-            <p id="cfg-message" role="status" aria-atomic="true"></p>
-            <footer>
-                <button type="button" id="cfg-cancel">Cancel</button>
-                <button type="button" id="cfg-refresh">Refresh Resources</button>
-                <button type="button" id="cfg-start" disabled>Start Execution</button>
-            </footer>`;
+        document.body.append(configurationDialog);
     }
-    document.body.append(configurationDialog);
+    function requireConfigurationTemplate() {
+        if (configurationTemplateReady) return true;
+        put('exec-message', 'Execution configuration unavailable. Reload the dashboard and try again.');
+        return false;
+    }
     const workerInput = $('cfg-workers');
     const activityNames = ['Everyday tasks', 'Video streaming', 'Coding & Development', 'Gaming & Heavy workloads'];
     const statusLabels = new Map([
@@ -1329,7 +1303,7 @@ document.addEventListener('DOMContentLoaded', () => {
         resourceAssessment = null;
         configurationDialog.close();
     }
-    function configurationWorkers() { return workerInput.valueAsNumber; }
+    function configurationWorkers() { return workerInput?.valueAsNumber ?? NaN; }
     function validWorkerCount(w) { return Number.isSafeInteger(w) && w >= 1 && w <= 2147483647; }
     function configurationAllowed() {
         const w = configurationWorkers();
@@ -1406,7 +1380,7 @@ document.addEventListener('DOMContentLoaded', () => {
             ? data.usability : []);
     }
     async function refreshConfiguration(initial = false) {
-        if (!configurationDraft) return;
+        if (!configurationDraft || !configurationTemplateReady) return;
         stopConfigurationRefresh();
         if (initial) {
             resourceAssessment = null;
@@ -1480,7 +1454,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }));
     });
     bind('exec-run-again', 'click', () => {
-        if ($('exec-run-again').disabled || configurationDialog.open) return;
+        if ($('exec-run-again').disabled || configurationDialog.open || !requireConfigurationTemplate()) return;
         const jobName = $('exec-job-name').value.trim();
         if (!jobName || /[\x00-\x1f\x7f-\x9f]/.test(jobName)) { put('exec-message', 'Enter a valid name for the new job.'); $('exec-job-name').focus(); return; }
         if (!$('exec-form').reportValidity()) return;
@@ -1492,7 +1466,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     bind('exec-form', 'submit', event => {
         event.preventDefault();
-        if ($('exec-start').disabled || configurationDialog.open) return;
+        if ($('exec-start').disabled || configurationDialog.open || !requireConfigurationTemplate()) return;
         const jobName = $('exec-job-name').value.trim();
         if (!jobName || /[\x00-\x1f\x7f-\x9f]/.test(jobName)) { put('exec-message', 'Enter a valid job name.'); $('exec-job-name').focus(); return; }
         const aoiIds = [...state.selected];
