@@ -1097,7 +1097,7 @@ document.addEventListener('DOMContentLoaded', () => {
         restoreMap();
         originalShowPanel(name);
         if (name === 'execution') refreshExecution();
-        if (name === 'results') { loadResultJobs().catch(e => put('res-browse-message', e.message)); loadDailyResults(); if ($('res-country')?.value) browseResults(); }
+        if (name === 'results') { loadResultJobs().catch(e => put('res-browse-message', e.message)); loadDailyResults(); browseResults(); }
         if (name === 'management') refreshManagement();
     };
     document.querySelectorAll('.nav').forEach(button => {
@@ -1699,7 +1699,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function openResultHistory(code) {
         $('res-form').elements.aoiCode.value = code;
         const dialog = $('res-history-dialog');
-        put('res-history-job', $('res-job').selectedOptions[0]?.textContent || 'All jobs');
+        put('res-history-job', 'Combined history across all contributing jobs');
         if (!dialog.open) dialog.showModal();
         resultFilters = readResultFilters(); resultOffset = 0; loadDailyResults();
     }
@@ -1741,7 +1741,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (countriesReady) return;
         const data = await api('/countries');
         const select = $('res-country');
-        select.replaceChildren(new Option('Select country', ''));
+        select.replaceChildren(new Option('All countries', ''));
         for (const f of [...data.features].sort((a,b) => a.properties.name.localeCompare(b.properties.name)))
             select.append(new Option(f.properties.name, f.properties.code));
         countriesReady = true;
@@ -1766,13 +1766,12 @@ document.addEventListener('DOMContentLoaded', () => {
         const token = ++browseSeq, country = $('res-country').value;
         resultsLayer?.clearLayers(); put('res-map-message', '');
         clear('res-browse-body'); disable('res-browse-prev', true); disable('res-browse-next', true);
-        if (!country) { put('res-browse-message', 'Select a country.'); return; }
-        const f = readResultFilters(), q = new URLSearchParams({countryCode: country, limit: '50', offset: String(browseOffset)});
+        const f = readResultFilters(), q = new URLSearchParams({limit: '50', offset: String(browseOffset)});
+        if (country) q.set('countryCode', country);
+        put('res-browse-message', 'Loading processed AOIs…');
         const ids = [...$('res-boundaries').querySelectorAll('select')].map(x => x.value).filter(Boolean);
         if (f.jobId) q.set('jobId', f.jobId);
-        if (ids.length) q.set('boundaryId', ids.at(-1));
-        if (f.from) q.set('acquisitionFrom', f.from);
-        if (f.to) q.set('acquisitionTo', f.to);
+        if (country && ids.length) q.set('boundaryId', ids.at(-1));
         try {
             const page = await request(resultApi + '/daily/aois?' + q);
             if (token !== browseSeq) return;
@@ -1787,6 +1786,13 @@ document.addEventListener('DOMContentLoaded', () => {
     bind('res-job', 'change', () => { resultFilters = null; ++resultSeq; browseOffset = 0; browseResults(); });
     bind('res-country', 'change', () => { resultBoundaries(null, 0); browseOffset = 0; browseResults(); });
     bind('res-browse', 'click', () => { browseOffset = 0; browseResults(); });
+    for (const id of ['res-job', 'res-country', 'res-boundaries']) {
+        bind(id, 'keydown', event => {
+            if (event.key === 'Enter' && !event.repeat) {
+                browseOffset = 0; browseResults();
+            }
+        });
+    }
     bind('res-browse-prev', 'click', () => { browseOffset = Math.max(0, browseOffset - 50); browseResults(); });
     bind('res-browse-next', 'click', () => { browseOffset += 50; browseResults(); });
     async function loadDailyResults() {
@@ -1810,7 +1816,6 @@ document.addEventListener('DOMContentLoaded', () => {
             if (f.from && f.to && f.from > f.to) throw new Error('Acquisition start date cannot be after end date.');
             const aoi = await api('/aois/by-code?' + new URLSearchParams({code: f.code}));
             const query = new URLSearchParams({limit: String(resultLimit + 1), offset: String(resultOffset)});
-            if (f.jobId) query.set('jobId', f.jobId);
             if (f.from) query.set('acquisitionFrom', f.from);
             if (f.to) query.set('acquisitionTo', f.to);
             const data = await request(resultApi + '/daily/aoi/' + aoi.id + '?' + query);
@@ -1962,6 +1967,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }, 3000);
     refreshExecutionControls();
     if (visible('execution')) refreshExecution();
-    if (visible('results')) { loadResultJobs().catch(e => put('res-browse-message', e.message)); loadDailyResults(); }
+    if (visible('results')) { loadResultJobs().catch(e => put('res-browse-message', e.message)); loadDailyResults(); browseResults(); }
     if (visible('management')) refreshManagement();
 });

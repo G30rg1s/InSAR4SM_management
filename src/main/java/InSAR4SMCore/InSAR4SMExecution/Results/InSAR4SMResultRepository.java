@@ -261,22 +261,36 @@ public class InSAR4SMResultRepository {
 
     public List<DailyAoi> findDailyAois(UUID jobId, List<Long> ids, LocalDate from, LocalDate to,
                                         int limit, int offset) {
-        if (ids.isEmpty()) return List.of();
-
+        // null means no geographic restriction; an empty selection matches nothing.
+        if (ids != null && ids.isEmpty()) return List.of();
+        if (from != null && to != null && from.isAfter(to)) {
+            throw new IllegalArgumentException("Invalid date range.");
+        }
         StringBuilder sql = new StringBuilder("""
                 SELECT aoi_id, aoi_code, MIN(acquisition_date) AS first_day,
                        MAX(acquisition_date) AS last_day, COUNT(*) AS daily_count
-                FROM %s
-                WHERE aoi_id = ANY(CAST(? AS bigint[]))
-                """.formatted(jobId == null ? "soil_moisture_daily" : "soil_moisture_daily_job"));
+                FROM soil_moisture_daily d
+                WHERE TRUE
+                """);
         List<Object> args = new ArrayList<>();
-        StringJoiner selected = new StringJoiner(",", "{", "}");
-        for (Long id : ids) {
-            if (id == null || id <= 0) throw new IllegalArgumentException("Invalid AOI ID.");
-            selected.add(id.toString());
+        if (ids != null) {
+            StringJoiner selected = new StringJoiner(",", "{", "}");
+            for (Long id : ids) {
+                if (id == null || id <= 0) throw new IllegalArgumentException("Invalid AOI ID.");
+                selected.add(id.toString());
+            }
+            sql.append(" AND d.aoi_id = ANY(CAST(? AS bigint[]))");
+            args.add(selected.toString());
         }
-        args.add(selected.toString());
-        if (jobId != null) { sql.append(" AND job_id=?"); args.add(jobId); }
+        // Job membership comes from the permanent contribution ledger, including older jobs.
+        // Dates and counts below always describe the global daily aggregates.
+        if (jobId != null) {
+            sql.append("""
+                     AND EXISTS (SELECT 1 FROM soil_moisture_contribution_ledger l
+                                 WHERE l.job_id = ? AND l.aoi_id = d.aoi_id)
+                    """);
+            args.add(jobId);
+        }
         if (from != null) {
             sql.append(" AND acquisition_date >= ?");
             args.add(from);

@@ -377,6 +377,8 @@ public class InSAR4SMResultController {
                 Map.ofEntries(
                         Map.entry("dailyAggregatesEnabled", true),
                         Map.entry("dailyJobFilterEnabled", true),
+                        Map.entry("dailyCountryFilterRequired", false),
+                        Map.entry("dailyJobFilterAffectsHistory", false),
                         Map.entry("dailyAggregateFields", List.of("aoiId", "aoiCode",
                                 "acquisitionDate", "mean", "runCount", "measurementUnit")),
                         Map.entry("dailyResultsRequireFiles", false),
@@ -469,7 +471,7 @@ public class InSAR4SMResultController {
 
     @GetMapping("/daily/aois")
     public ResponseEntity<InSAR4SMResultService.DailyAoiPage> getDailyAois(
-            @RequestParam("countryCode") String countryCode,
+            @RequestParam(name = "countryCode", required = false) String countryCode,
             @RequestParam(name = "jobId", required = false) UUID jobId,
             @RequestParam(name = "boundaryId", required = false) Long boundaryId,
             @RequestParam(name = "acquisitionFrom", required = false)
@@ -501,7 +503,7 @@ public class InSAR4SMResultController {
         validateDateRange(acquisitionFrom, acquisitionTo);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(resultService.findDailyAggregates(
-                        jobId, aoiId, acquisitionFrom, acquisitionTo, limit, offset));
+                        aoiId, acquisitionFrom, acquisitionTo, limit, offset));
     }
 
     public record DailySummary(long availableResults, long processedAois) {}

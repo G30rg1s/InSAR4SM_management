@@ -730,7 +730,6 @@ public class InSAR4SMResultService {
     public DailyAoiPage findDailyAois(UUID jobId, String countryCode, Long boundaryId,
                                       LocalDate from, LocalDate to, int limit, int offset) throws Exception {
         String country = normalizeCode(countryCode);
-        if (country == null) throw new IllegalArgumentException("Select a country.");
         validateCode(country, 2);
         if (limit < 1 || limit > 1000 || offset < 0)
             throw new IllegalArgumentException("Invalid page size or offset.");
@@ -738,7 +737,12 @@ public class InSAR4SMResultService {
             throw new IllegalArgumentException("Invalid acquisition date range.");
 
         List<Long> candidates;
-        if (boundaryId == null) {
+        if (country == null) {
+            if (boundaryId != null)
+                throw new IllegalArgumentException("Select a country for the administrative boundary.");
+            // No geographic restriction; the repository applies the optional job filter.
+            candidates = null;
+        } else if (boundaryId == null) {
             candidates = store.idsInCountry(geography.countryWkt(country));
         } else {
             if (boundaryId <= 0) throw new IllegalArgumentException("Invalid administrative boundary ID.");
@@ -768,7 +772,8 @@ public class InSAR4SMResultService {
 
     public List<InSAR4SMResult.DailyAggregate> findDailyAggregates(
             UUID jobId, long aoiId, LocalDate from, LocalDate to, int limit, int offset) {
-        return repository.findDailyAggregates(jobId, aoiId, from, to, limit, offset);
+        // Job selection restricts AOI browsing, not the scientific history.
+        return repository.findDailyAggregates(aoiId, from, to, limit, offset);
     }
 
     public long countDailyAggregates() { return repository.countDailyAggregates(); }
