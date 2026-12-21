@@ -513,14 +513,6 @@ function availabilityBadge(id, available, running) {
 }
 function renderAvailability(a) {
     const old = state.availability; state.availability = a;
-    const scientificStatus = $('active-scientific-status');
-    if (scientificStatus) scientificStatus.textContent =
-        a.authenticationPreflightRunning ? 'Provider authentication in progress.' :
-        a.executionRunning ? 'Scientific execution in progress. See Scientific execution for AOI details.' :
-        a.scientificContainersIdle === false ? 'Scientific containers active.' :
-        a.executionRetained ? 'Retained execution job. See Scientific execution.' :
-        a.executionRunning === false ? 'No scientific execution running.' : 'Execution status unavailable.';
-
     availabilityBadge('gisco-availability', a.giscoAvailable, a.giscoRunning);
     availabilityBadge('osm-availability', a.osmAvailable, a.osmRunning);
     availabilityBadge('grid-availability', a.gridAvailable, a.gridRunning);
@@ -678,23 +670,6 @@ function renderJobs(jobs, stages, snapshots) {
     document.querySelectorAll('[data-progress-job]').forEach(host => renderJobCard(host, state.jobs.get(host.dataset.progressJob)));
     document.querySelectorAll('[data-stage-progress]').forEach(host => renderStage(host, stages?.[host.dataset.stageProgress]));
     const active = [...state.jobs.values()].filter(job => job.state === 'RUNNING');
-    text('active-jobs-count', active.length + ' supporting jobs');
-    const list = $('active-jobs-list');
-    for (const child of [...list.children]) if (!active.some(job => job.key === child.dataset.activeKey)) child.remove();
-    if (!active.length) { if (!list.children.length) { const p = document.createElement('p'); p.className = 'small muted'; p.textContent = 'No active supporting operations.'; list.append(p); } }
-    for (const job of active) {
-        let host = [...list.children].find(child => child.dataset.activeKey === job.key);
-        if (!host) { host = document.createElement('div'); host.dataset.activeKey = job.key; list.append(host); }
-        renderJobCard(host, job);
-        // Keep live byte progress visible in Active jobs even when the initialization panel is closed.
-        if (job.key === 'administrative-boundaries') {
-            let stageHost = host.querySelector('.active-administrative-stage');
-            if (!stageHost) { stageHost = document.createElement('div'); stageHost.className = 'active-administrative-stage stage-progress'; host.append(stageHost); }
-            const stage = ['nutsDownload', 'nutsExtraction', 'elstatDownload', 'elstatExtraction', 'ukCountriesDownload', 'ukCountriesExtraction', 'ukCountiesDownload', 'ukCountiesExtraction', 'ukCountriesImport', 'ukCountiesImport', 'nutsImport', 'administrativeHierarchy', 'elstatImport', 'ukAdministrativeStorage']
-                .map(key => stages?.[key]).find(p => p?.status === 'RUNNING');
-            renderStage(stageHost, stage);
-        }
-    }
     let changed = false;
     for (const job of state.jobs.values()) {
         const old = previous.get(job.key);
@@ -730,7 +705,6 @@ async function poll() {
     } catch (error) {
         console.error('Dashboard polling failed:', error);
         connected(false); state.availability = null; renderButtons();
-        if ($('active-scientific-status')) text('active-scientific-status', 'Execution status unavailable.');
     } finally {
         polling = false;
         const delay = pollAgain ? 0 : 3000; pollAgain = false;
@@ -783,7 +757,7 @@ const diagnosticLogs = {
     limit: null,
     timer: null,
     request: null,
-    generation: 0
+    generation: 0, clearing: false
 };
 
 function diagnosticLevel(line) {
@@ -856,7 +830,7 @@ function scheduleDiagnosticLogs() {
 }
 
 async function refreshDiagnosticLogs() {
-    if (state.panel !== 'logs' || document.hidden || diagnosticLogs.request) {
+    if (state.panel !== 'logs' || document.hidden || diagnosticLogs.request || diagnosticLogs.clearing) {
         return;
     }
     clearTimeout(diagnosticLogs.timer);
@@ -931,7 +905,29 @@ function downloadDiagnosticLogs() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+async function clearDiagnosticLogs() {
+    if (diagnosticLogs.clearing || !confirm('Clear all Python and Java diagnostic logs, including rotated backups?')) return;
+    diagnosticLogs.clearing = true;
+    stopDiagnosticLogs();
+    $('logs-clear').disabled = true;
+    try {
+        const response = await fetch('/api/logs/clear?confirmed=true', {method: 'POST', credentials: 'same-origin'});
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        diagnosticLogs.lines = [];
+        renderDiagnosticLogs();
+        notice('Diagnostic logs cleared. New entries may appear.');
+    } catch (e) { notice('Log clearing failed: ' + e.message, true); }
+    finally {
+        diagnosticLogs.clearing = false;
+        $('logs-clear').disabled = false;
+        refreshDiagnosticLogs();
+    }
+}
 function bindDiagnosticLogs() {
+    if ($('logs-clear')) {
+        $('logs-clear').disabled = false;
+        $('logs-clear').addEventListener('click', clearDiagnosticLogs);
+    }
     $('logs-refresh').addEventListener('click', () => {
         stopDiagnosticLogs();
         refreshDiagnosticLogs();
@@ -1101,7 +1097,7 @@ document.addEventListener('DOMContentLoaded', () => {
         restoreMap();
         originalShowPanel(name);
         if (name === 'execution') refreshExecution();
-        if (name === 'results') { loadDailyResults(); if ($('res-country')?.value) browseResults(); }
+        if (name === 'results') { loadResultJobs().catch(e => put('res-browse-message', e.message)); loadDailyResults(); if ($('res-country')?.value) browseResults(); }
         if (name === 'management') refreshManagement();
     };
     document.querySelectorAll('.nav').forEach(button => {
@@ -1272,7 +1268,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const configurationTemplate = $('execution-configuration-template');
     const configurationTemplateReady = Boolean(configurationTemplate?.content && [
         'cfg-title', 'cfg-hardware', 'cfg-activity', 'cfg-workers', 'cfg-workers-help',
-        'cfg-recommendation', 'cfg-usability', 'cfg-message', 'cfg-cancel', 'cfg-refresh', 'cfg-start'
+        'cfg-minimum-coverage', 'cfg-recommendation', 'cfg-usability', 'cfg-message', 'cfg-cancel', 'cfg-refresh', 'cfg-start'
     ].every(id => configurationTemplate.content.querySelector('#' + id)));
     // The Thymeleaf template is the sole source of dialog markup. If it is
     // missing or incomplete, do not allow any execution to bypass configuration.
@@ -1286,6 +1282,8 @@ document.addEventListener('DOMContentLoaded', () => {
         return false;
     }
     const workerInput = $('cfg-workers');
+    const coverageInput = $('cfg-minimum-coverage');
+    const coverageValid = () => coverageInput.checkValidity() && Number.isFinite(coverageInput.valueAsNumber);
     const activityNames = ['Everyday tasks', 'Video streaming', 'Coding & Development', 'Gaming & Heavy workloads'];
     const statusLabels = new Map([
         ['AVAILABLE', 'Comfortable'], ['LIMITED', 'Limited'],
@@ -1308,7 +1306,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function configurationAllowed() {
         const w = configurationWorkers();
         return Boolean(configurationDraft && !configurationBusy && startReady() && (!configurationDraft.rerunId || (chosenJob === configurationDraft.rerunId && terminal.has(job?.status))) &&
-            validWorkerCount(w) && w <= (resourceAssessment?.recommendation?.maximumWorkers ?? 0));
+            coverageValid() && validWorkerCount(w) && w <= (resourceAssessment?.recommendation?.maximumWorkers ?? 0));
     }
     function configurationMessage(text, tone = '') {
         $('cfg-message').className = tone;
@@ -1438,14 +1436,15 @@ document.addEventListener('DOMContentLoaded', () => {
         renderActivities();
         configurationTimer = setTimeout(() => refreshConfiguration(), 300);
     });
+    bind('cfg-minimum-coverage', 'input', () => disable('cfg-start', !configurationAllowed()));
     bind('cfg-start', 'click', () => {
         if (!configurationAllowed()) return;
-        const draft = configurationDraft, parallelWorkers = configurationWorkers();
+        const draft = configurationDraft, parallelWorkers = configurationWorkers(), minimumNisarCoveragePercent = coverageInput.valueAsNumber;
         closeConfiguration();
         executionAction(() => withNewCredentials(async sid => {
             const accepted = draft.rerunId ? await request(jobApi + '/' + draft.rerunId + '/run-again', 'POST', {authenticationSessionId: sid, workers: parallelWorkers, jobName: draft.configuration.jobName}) : await request(jobApi, 'POST', {
                 authenticationSessionId: sid, executionScope: 'SELECTED_AOIS', aoiIds: draft.aoiIds,
-                configuration: {...draft.configuration, parallelWorkers}
+                configuration: {...draft.configuration, parallelWorkers, minimumNisarCoveragePercent}
             });
             sessions.set(accepted.id, sid);
             chooseJob(accepted.id);
@@ -1459,6 +1458,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!jobName || /[\x00-\x1f\x7f-\x9f]/.test(jobName)) { put('exec-message', 'Enter a valid name for the new job.'); $('exec-job-name').focus(); return; }
         if (!$('exec-form').reportValidity()) return;
         configurationDraft = {rerunId: chosenJob, configuration: {jobName}};
+        coverageInput.value = String(job?.configuration?.minimumNisarCoveragePercent ?? 90);
+        coverageInput.disabled = true;
         put('cfg-title', 'Run Again — Execution Configuration');
         put('cfg-start', 'Run Again');
         configurationDialog.showModal();
@@ -1474,6 +1475,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const target = mode === 'FIXED_DATE' ? $('exec-date').value : null;
         if (mode === 'FIXED_DATE' && !target) { put('exec-message', 'Choose a fixed date.'); return; }
         if (!aoiIds.length || !$('exec-form').reportValidity()) return;
+        coverageInput.disabled = false;
+        coverageInput.value = '90';
         put('cfg-title', 'Execution Configuration');
         put('cfg-start', 'Start Execution');
         configurationDraft = {aoiIds, configuration: {jobName, satelliteMission: 'NISAR', targetDateMode: mode,
@@ -1581,7 +1584,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 fmt(j.completedAois) + ' complete · ' + fmt(j.failedAois) + ' failed · ' +
                 fmt(j.insufficientAois) + ' insufficient · ' + fmt(j.cancelledAois) + ' cancelled');
             clear('exec-aois');
-            for (const a of aois) row('exec-aois', [a.aoiCode, a.status, a.stage, dailyDate(a.targetDate)]);
+            for (const a of aois) row('exec-aois', [a.aoiCode, a.batchNumber, a.status, a.stage, dailyDate(a.targetDate)]);
             nextCursor = aois.length === 100 ? aois.at(-1).sequenceNumber : null;
             disable('exec-next', nextCursor == null);
             disable('exec-prev', !cursors.length);
@@ -1626,6 +1629,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const form = $('res-form');
         const data = new FormData(form);
         return {
+            jobId: $('res-job').value,
             code: String(data.get('aoiCode') || '').trim().toUpperCase(),
             from: String(data.get('acquisitionFrom') || ''),
             to: String(data.get('acquisitionTo') || '')
@@ -1664,11 +1668,14 @@ document.addEventListener('DOMContentLoaded', () => {
             ctx.beginPath(); ctx.moveTo(left,py); ctx.lineTo(right,py); ctx.stroke();
             ctx.fillText(Number(value.toPrecision(5)).toString(), left-8, py+4);
         }
-        ctx.textAlign = 'left';
-        ctx.fillText(dailyDate(new Date(minX).toISOString().slice(0,10)), left, bottom+23);
-        if (maxX !== minX) {
-            ctx.textAlign = 'right';
-            ctx.fillText(dailyDate(new Date(maxX).toISOString().slice(0,10)), right, bottom+23);
+        const ticks = [...new Set(points.map(p => p.x))];
+        let lastLabel = -Infinity;
+        for (const value of ticks) {
+            const px = x(value);
+            if (value !== maxX && (px - lastLabel < 90 || (value !== minX && x(maxX) - px < 90))) continue;
+            ctx.textAlign = value === minX && minX !== maxX ? 'left' : value === maxX && minX !== maxX ? 'right' : 'center';
+            ctx.fillText(dailyDate(new Date(value).toISOString().slice(0,10)), px, bottom+23);
+            lastLabel = px;
         }
         ctx.strokeStyle = colors.selected; ctx.fillStyle = colors.selected; ctx.lineWidth = 2;
         ctx.beginPath();
@@ -1679,11 +1686,24 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         ctx.lineWidth = 1;
     }
-    let resultsMap, resultsLayer;
+    let resultsMap, resultsLayer, resultsCountriesLayer;
+    let resultJobsSeq = 0;
+    async function loadResultJobs() {
+        const seq = ++resultJobsSeq;
+        const jobs = await request(jobApi + '?limit=100');
+        if (seq !== resultJobsSeq) return;
+        const select = $('res-job'), previous = select.value;
+        select.replaceChildren(new Option('All jobs', ''), ...jobs.filter(j => j.scope === 'SELECTED_AOIS' && j.configuration?.satelliteMission === 'NISAR').map(j => new Option(j.jobName || j.configuration?.jobName || j.id, j.id)));
+        if ([...select.options].some(o => o.value === previous)) select.value = previous;
+    }
     function openResultHistory(code) {
         $('res-form').elements.aoiCode.value = code;
+        const dialog = $('res-history-dialog');
+        put('res-history-job', $('res-job').selectedOptions[0]?.textContent || 'All jobs');
+        if (!dialog.open) dialog.showModal();
         resultFilters = readResultFilters(); resultOffset = 0; loadDailyResults();
     }
+    bind('res-history-close', 'click', () => $('res-history-dialog').close());
     async function renderResultsMap(items, token) {
         const host = $('res-map');
         if (!host) return;
@@ -1692,7 +1712,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!resultsMap) {
             resultsMap = L.map(host, {preferCanvas: true, maxZoom: 16, attributionControl: false});
             resultsMap.fitBounds(EUROPE_VIEW);
+            resultsCountriesLayer = L.geoJSON(null, {interactive: false, style: {color: '#8297a5', weight: 1, fillColor: '#e5e9ec', fillOpacity: .55}}).addTo(resultsMap);
             resultsLayer = L.featureGroup().addTo(resultsMap);
+            api('/countries').then(data => { resultsCountriesLayer.addData(data); resultsLayer.eachLayer(layer => layer.bringToFront()); }).catch(e => notice('Results map outlines unavailable: ' + e.message, true));
         }
         resultsMap.invalidateSize({pan: false});
         resultsLayer.clearLayers();
@@ -1747,6 +1769,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!country) { put('res-browse-message', 'Select a country.'); return; }
         const f = readResultFilters(), q = new URLSearchParams({countryCode: country, limit: '50', offset: String(browseOffset)});
         const ids = [...$('res-boundaries').querySelectorAll('select')].map(x => x.value).filter(Boolean);
+        if (f.jobId) q.set('jobId', f.jobId);
         if (ids.length) q.set('boundaryId', ids.at(-1));
         if (f.from) q.set('acquisitionFrom', f.from);
         if (f.to) q.set('acquisitionTo', f.to);
@@ -1754,13 +1777,14 @@ document.addEventListener('DOMContentLoaded', () => {
             const page = await request(resultApi + '/daily/aois?' + q);
             if (token !== browseSeq) return;
             for (const a of page.items) row('res-browse-body', [a.aoiCode, a.firstAcquisitionDate, a.lastAcquisitionDate, a.dailyCount], {
-                label: 'View', run: () => { $('res-form').elements.aoiCode.value = a.aoiCode; resultFilters = readResultFilters(); resultOffset = 0; loadDailyResults(); }
+                label: 'View', run: () => openResultHistory(a.aoiCode)
             });
             put('res-browse-message', page.items.length ? 'Processed AOIs · page ' + (browseOffset / 50 + 1) : 'No matching processed AOIs.');
             disable('res-browse-prev', browseOffset === 0); disable('res-browse-next', !page.hasNext);
             renderResultsMap(page.items, token).catch(e => { if (token === browseSeq) put('res-map-message', e.message); });
         } catch (e) { if (token === browseSeq) put('res-browse-message', e.message); }
     }
+    bind('res-job', 'change', () => { resultFilters = null; ++resultSeq; browseOffset = 0; browseResults(); });
     bind('res-country', 'change', () => { resultBoundaries(null, 0); browseOffset = 0; browseResults(); });
     bind('res-browse', 'click', () => { browseOffset = 0; browseResults(); });
     bind('res-browse-prev', 'click', () => { browseOffset = Math.max(0, browseOffset - 50); browseResults(); });
@@ -1786,6 +1810,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (f.from && f.to && f.from > f.to) throw new Error('Acquisition start date cannot be after end date.');
             const aoi = await api('/aois/by-code?' + new URLSearchParams({code: f.code}));
             const query = new URLSearchParams({limit: String(resultLimit + 1), offset: String(resultOffset)});
+            if (f.jobId) query.set('jobId', f.jobId);
             if (f.from) query.set('acquisitionFrom', f.from);
             if (f.to) query.set('acquisitionTo', f.to);
             const data = await request(resultApi + '/daily/aoi/' + aoi.id + '?' + query);
@@ -1811,7 +1836,7 @@ document.addEventListener('DOMContentLoaded', () => {
         resultFilters = readResultFilters(); resultOffset = 0; loadDailyResults();
     });
     bind('res-reset', 'click', () => { $('res-form').reset(); resultFilters = readResultFilters(); resultOffset = 0; loadDailyResults(); });
-    bind('res-refresh', 'click', () => { resultFilters = readResultFilters(); resultOffset = 0; loadDailyResults(); });
+    bind('res-refresh', 'click', () => { loadResultJobs().catch(e => put('res-browse-message', e.message)); resultFilters = readResultFilters(); resultOffset = 0; loadDailyResults(); browseResults(); });
     bind('res-prev', 'click', () => { resultOffset = Math.max(0,resultOffset-resultLimit); loadDailyResults(); });
     bind('res-next', 'click', () => { if (resultHasNext) { resultOffset += resultLimit; loadDailyResults(); } });
 
@@ -1826,7 +1851,7 @@ document.addEventListener('DOMContentLoaded', () => {
         ++previewSeq;
         preview = null;
         clear('mgmt-files');
-        if ($('mgmt-preview')) $('mgmt-preview').hidden = true;
+        if ($('mgmt-preview')?.open) $('mgmt-preview').close();
         renderManagementButtons();
     }
     async function refreshManagement() {
@@ -1835,7 +1860,7 @@ document.addEventListener('DOMContentLoaded', () => {
         clearPreview();
         put('mgmt-message', 'Loading…');
         const [storage, jobs] = await Promise.allSettled([
-            request('/api/management/storage'), request(managementApi + '?limit=100')
+            request('/api/management/storage'), request(managementApi + '?' + new URLSearchParams({limit: '100', search: $('mgmt-search').value.trim()}))
         ]);
         if (seq !== managementSeq) return;
         const errors = [];
@@ -1875,7 +1900,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const data = await request(managementApi + '/' + id + '/deletion-preview');
             if (seq !== previewSeq) return;
             preview = data;
-            $('mgmt-preview').hidden = false;
+            if (!$('mgmt-preview').open) $('mgmt-preview').showModal();
             put('mgmt-preview-job', data.summary.job.jobName || data.summary.job.configuration?.jobName || data.summary.job.id);
             put('mgmt-preview-status', data.summary.job.status);
             put('mgmt-preview-size', size(data.estimatedReclaimableBytes));
@@ -1920,6 +1945,11 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
     bind('mgmt-refresh', 'click', refreshManagement);
+    bind('mgmt-search-button', 'click', refreshManagement);
+    bind('mgmt-search', 'keydown', e => { if (e.key === 'Enter') { e.preventDefault(); refreshManagement(); } });
+    bind('mgmt-search-clear', 'click', () => { $('mgmt-search').value = ''; refreshManagement(); });
+    bind('mgmt-preview-close', 'click', () => { if (!managementBusy) clearPreview(); });
+    bind('mgmt-preview', 'cancel', e => { e.preventDefault(); if (!managementBusy) clearPreview(); });
     bind('mgmt-delete-temp', 'click', () => deleteJob('TEMPORARY_FILES'));
     bind('mgmt-delete-job', 'click', () => deleteJob('JOB_AND_TEMPORARY_FILES'));
 
@@ -1932,6 +1962,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }, 3000);
     refreshExecutionControls();
     if (visible('execution')) refreshExecution();
-    if (visible('results')) loadDailyResults();
+    if (visible('results')) { loadResultJobs().catch(e => put('res-browse-message', e.message)); loadDailyResults(); }
     if (visible('management')) refreshManagement();
 });

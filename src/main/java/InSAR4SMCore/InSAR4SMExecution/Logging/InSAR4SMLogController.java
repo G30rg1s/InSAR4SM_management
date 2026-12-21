@@ -4,6 +4,7 @@ import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -12,7 +13,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.io.IOException;
 import java.util.Locale;
 
-/** Read-only API for bounded diagnostic log tails. */
+/** API for bounded diagnostic log tails and confirmed log clearing. */
 @RestController
 @RequestMapping("/api/logs")
 public class InSAR4SMLogController {
@@ -29,12 +30,12 @@ public class InSAR4SMLogController {
         final InSAR4SMLogService.Source selected;
         try {
             selected = InSAR4SMLogService.Source.valueOf(source.toUpperCase(Locale.ROOT));
-            if (lines < 1 || lines > 1000) {
+            if (lines < 1 || lines > 2000) {
                 throw new IllegalArgumentException();
             }
         } catch (IllegalArgumentException ex) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "Invalid log source or line limit (1-1000).");
+                    "Invalid log source or line limit (1-2000).");
         }
         try {
             return ResponseEntity.ok().cacheControl(CacheControl.noStore())
@@ -42,6 +43,21 @@ public class InSAR4SMLogController {
         } catch (IOException ex) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "Diagnostic log temporarily unavailable.");
+        }
+    }
+    @PostMapping("/clear")
+    public ResponseEntity<InSAR4SMLogService.ClearResult> clearAll(
+            @RequestParam(name = "confirmed", defaultValue = "false") boolean confirmed) {
+        if (!confirmed) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Explicit confirmation is required to clear all diagnostic logs.");
+        }
+        try {
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                    .body(logs.clearAll());
+        } catch (IOException ex) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Diagnostic log clearing did not complete; refresh logs before retrying.");
         }
     }
 }

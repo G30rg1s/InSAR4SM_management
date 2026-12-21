@@ -376,6 +376,7 @@ public class InSAR4SMResultController {
         Map<String, Object> configuration =
                 Map.ofEntries(
                         Map.entry("dailyAggregatesEnabled", true),
+                        Map.entry("dailyJobFilterEnabled", true),
                         Map.entry("dailyAggregateFields", List.of("aoiId", "aoiCode",
                                 "acquisitionDate", "mean", "runCount", "measurementUnit")),
                         Map.entry("dailyResultsRequireFiles", false),
@@ -469,6 +470,7 @@ public class InSAR4SMResultController {
     @GetMapping("/daily/aois")
     public ResponseEntity<InSAR4SMResultService.DailyAoiPage> getDailyAois(
             @RequestParam("countryCode") String countryCode,
+            @RequestParam(name = "jobId", required = false) UUID jobId,
             @RequestParam(name = "boundaryId", required = false) Long boundaryId,
             @RequestParam(name = "acquisitionFrom", required = false)
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate acquisitionFrom,
@@ -479,7 +481,7 @@ public class InSAR4SMResultController {
         validatePagination(limit, offset);
         validateDateRange(acquisitionFrom, acquisitionTo);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(resultService.findDailyAois(countryCode, boundaryId, acquisitionFrom,
+                .body(resultService.findDailyAois(jobId, countryCode, boundaryId, acquisitionFrom,
                         acquisitionTo, limit, offset));
     }
 
@@ -487,6 +489,7 @@ public class InSAR4SMResultController {
     @GetMapping("/daily/aoi/{aoiId}")
     public ResponseEntity<List<InSAR4SMResult.DailyAggregate>> getDailyAoiResults(
             @PathVariable long aoiId,
+            @RequestParam(name = "jobId", required = false) UUID jobId,
             @RequestParam(required = false)
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate acquisitionFrom,
             @RequestParam(required = false)
@@ -498,7 +501,7 @@ public class InSAR4SMResultController {
         validateDateRange(acquisitionFrom, acquisitionTo);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(resultService.findDailyAggregates(
-                        aoiId, acquisitionFrom, acquisitionTo, limit, offset));
+                        jobId, aoiId, acquisitionFrom, acquisitionTo, limit, offset));
     }
 
     public record DailySummary(long availableResults, long processedAois) {}

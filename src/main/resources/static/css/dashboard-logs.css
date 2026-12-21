@@ -68,6 +68,17 @@
     margin-left: auto;
 }
 
+/* Destructive log maintenance */
+#logs #logs-clear:not(:disabled) {
+    color: #a33b3b;
+    border-color: #c97b7b;
+    background: var(--panel, #fff);
+}
+#logs #logs-clear:not(:disabled):hover { background: #fbe8e8; }
+#logs #logs-clear:disabled { cursor: not-allowed; opacity: .6; }
+#logs #logs-clear:focus-visible { outline: 3px solid #1676b7; outline-offset: 2px; }
+#logs #logs-clear-help { margin: 8px 0; overflow-wrap: anywhere; }
+
 /* Terminal */
 
 .logs-output {
@@ -168,7 +179,8 @@
         gap: 10px;
     }
 
-    #logs-download {
+    #logs-download,
+    #logs-clear {
         width: 100%;
         margin-left: 0;
     }

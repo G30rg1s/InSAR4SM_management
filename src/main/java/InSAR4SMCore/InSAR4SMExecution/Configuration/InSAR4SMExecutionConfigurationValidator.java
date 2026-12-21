@@ -28,6 +28,7 @@ public class InSAR4SMExecutionConfigurationValidator {
         validateTargetDate(configuration, errors);
 
         validateMinimumDryAcquisitions(configuration, errors);
+        validateMinimumNisarCoveragePercent(configuration, errors);
 
         validateSatelliteMission(configuration, errors);
 
@@ -98,6 +99,16 @@ public class InSAR4SMExecutionConfigurationValidator {
         }
     }
 
+    private void validateMinimumNisarCoveragePercent(
+            InSAR4SMExecutionConfiguration configuration,
+            List<String> errors) {
+
+        if (!InSAR4SMExecutionConfiguration.isValidMinimumNisarCoveragePercent(
+                configuration.getMinimumNisarCoveragePercent())) {
+            errors.add("Minimum NISAR AOI coverage must be a number in (0, 100].");
+        }
+    }
+
     private void validateSatelliteMission(
             InSAR4SMExecutionConfiguration configuration,
             List<String> errors) {
@@ -112,7 +123,11 @@ public class InSAR4SMExecutionConfigurationValidator {
         }
     }
 
-    /** Validate a new execution against a freshly measured worker limit. */
+    /**
+     * Validate a new execution against the freshly measured total worker limit.
+     * Acquisition and processing share this budget; one worker is valid for
+     * serial execution without overlapping acquisition and processing.
+     */
     public List<String> validateForStart(
             InSAR4SMExecutionConfiguration configuration,
             int maximumWorkers) {

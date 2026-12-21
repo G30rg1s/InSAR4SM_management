@@ -122,7 +122,7 @@ public class InSAR4SMJobManagementService {
             boolean unattributedResultOutputsExcluded) {
     }
 
-    private record BatchInfo(UUID id, String status) {
+    private record BatchInfo(UUID id, String status, int number) {
         boolean retained() {
             return !CLEANED.equals(status);
         }
@@ -142,11 +142,26 @@ public class InSAR4SMJobManagementService {
      * calculated when the user requests the individual deletion preview.
      */
     public List<JobSummary> list(int limit) {
+        return list(limit, null);
+    }
+
+    public List<JobSummary> list(int limit, String search) {
         int bounded = Math.max(1, Math.min(limit, 100));
+        String term = search == null ? "" : search.strip();
         boolean idle = idleForManagement(executionService.availability());
+        List<UUID> ids = managementDb.query("""
+                SELECT id FROM execution_jobs
+                WHERE scope=? AND mission=?
+                  AND (strpos(lower(COALESCE(job_name,'')), lower(?)) > 0
+                       OR strpos(lower(id::text), lower(?)) > 0 OR ? = '')
+                ORDER BY created_at DESC, id
+                LIMIT ?
+                """, (row, index) -> row.getObject("id", UUID.class),
+                ExecutionScope.SELECTED_AOIS.name(), NISAR, term, term, term, bounded);
         List<JobSummary> jobs = new ArrayList<>();
-        for (InSAR4SMExecutionJob job : executionRepository.list(bounded)) {
-            if (isIndividualNisar(job)) jobs.add(summarize(job, batches(job.id()), idle));
+        for (UUID id : ids) {
+            executionRepository.find(id).filter(InSAR4SMJobManagementService::isIndividualNisar)
+                    .ifPresent(job -> jobs.add(summarize(job, batches(id), idle)));
         }
         return List.copyOf(jobs);
     }
@@ -261,18 +276,22 @@ public class InSAR4SMJobManagementService {
 
     private List<BatchInfo> batches(UUID jobId) {
         return managementDb.query("""
-                SELECT batch_id,status
+                SELECT batch_id,status,batch_number
                 FROM execution_batches
                 WHERE job_id=?
-                ORDER BY created_at,batch_id
+                ORDER BY batch_number,batch_id
                 """, (row, index) -> new BatchInfo(
-                row.getObject("batch_id", UUID.class), row.getString("status")), jobId);
+                row.getObject("batch_id", UUID.class), row.getString("status"), row.getInt("batch_number")), jobId);
     }
 
-    private Set<String> selectedAoiCodes(UUID jobId) {
+    private Set<String> selectedAoiCodes(UUID jobId, BatchInfo batch) {
         Set<String> codes = new LinkedHashSet<>(managementDb.queryForList("""
-                SELECT aoi_code FROM aoi_executions WHERE job_id=? ORDER BY seq
-                """, String.class, jobId));
+                SELECT e.aoi_code FROM aoi_executions e
+                JOIN execution_batches b ON b.job_id=e.job_id
+                WHERE e.job_id=? AND b.batch_id=?
+                ORDER BY CASE WHEN e.batch_number=b.batch_number
+                                   OR e.aoi_id=b.seed_aoi_id THEN 0 ELSE 1 END, e.seq
+                """, String.class, jobId, batch.id()));
         for (String code : codes) {
             if (code == null || !code.matches("AOI-\\d+-\\d+")) {
                 throw new IllegalStateException("Invalid AOI identifier in execution history.");
@@ -314,13 +333,13 @@ public class InSAR4SMJobManagementService {
     private DeletionPlan plan(InSAR4SMExecutionJob job) throws IOException {
         Path root = storageRoot();
         List<BatchInfo> batchList = batches(job.id());
-        Set<String> codes = selectedAoiCodes(job.id());
 
         Set<Path> acquisitionTargets = new LinkedHashSet<>();
         Set<Path> processingTargets = new LinkedHashSet<>();
         Set<Path> resultTargets = new LinkedHashSet<>();
 
         for (BatchInfo batch : batchList) {
+            Set<String> codes = selectedAoiCodes(job.id(), batch);
             Set<Path> ownedAcquisition = new LinkedHashSet<>();
             String id = batch.id().toString();
             for (String directory : BATCH_DIRECTORIES) {

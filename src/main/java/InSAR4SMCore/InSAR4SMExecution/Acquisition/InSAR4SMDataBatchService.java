@@ -1,6 +1,7 @@
 package InSAR4SMCore.InSAR4SMExecution.Acquisition;
 
 import InSAR4SMCore.InSAR4SMExecution.Communication.InSAR4SMContainerResult;
+import InSAR4SMCore.InSAR4SMExecution.Configuration.InSAR4SMExecutionConfiguration;
 import InSAR4SMCore.InSAR4SMExecution.Communication.InSAR4SMPythonEventParser;
 import InSAR4SMCore.InSAR4SMExecution.Communication.InSAR4SMPythonEventParser.PythonEvent;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -42,10 +43,15 @@ public class InSAR4SMDataBatchService {
     public record BatchInputs(
             UUID batchId, Instant start, Instant end,
             int marginMeters, int minimumTotalAcquisitions,
-            List<String> chipFiles, Instant era5End) {
+            List<String> chipFiles, Instant era5End, double minimumNisarCoveragePercent) {
         public BatchInputs(UUID batchId, Instant start, Instant end, int marginMeters,
                            int minimumTotalAcquisitions, List<String> chipFiles) {
             this(batchId, start, end, marginMeters, minimumTotalAcquisitions, chipFiles, end);
+        }
+        public BatchInputs(UUID batchId, Instant start, Instant end, int marginMeters,
+                           int minimumTotalAcquisitions, List<String> chipFiles, Instant era5End) {
+            this(batchId, start, end, marginMeters, minimumTotalAcquisitions, chipFiles, era5End,
+                    InSAR4SMExecutionConfiguration.DEFAULT_MINIMUM_NISAR_COVERAGE_PERCENT);
         }
         public BatchInputs {
             Objects.requireNonNull(era5End);
@@ -60,6 +66,12 @@ public class InSAR4SMDataBatchService {
                     || minimumTotalAcquisitions < 1 || chipFiles.isEmpty()) {
                 throw new IllegalArgumentException("Invalid batch inputs.");
             }
+            validateCoverageThreshold(minimumNisarCoveragePercent);
+        }
+
+        public BatchInputs withMinimumNisarCoveragePercent(double percent) {
+            return new BatchInputs(batchId, start, end, marginMeters,
+                    minimumTotalAcquisitions, chipFiles, era5End, percent);
         }
     }
 
@@ -96,7 +108,31 @@ public class InSAR4SMDataBatchService {
             Instant start, Instant end, int marginMeters, int minimumTotalAcquisitions,
             String pinnedImageId, UUID authenticationSessionId, Consumer<String> logConsumer,
             BooleanSupplier stop) {
+        return acquireBatch(batch, executionId, batchAoiFile, start, end, marginMeters,
+                minimumTotalAcquisitions,
+                InSAR4SMExecutionConfiguration.DEFAULT_MINIMUM_NISAR_COVERAGE_PERCENT,
+                pinnedImageId, authenticationSessionId, logConsumer, stop);
+    }
+
+    public BatchInputs acquireBatch(
+            InSAR4SMDataBatch batch, String executionId, String batchAoiFile,
+            Instant start, Instant end, int marginMeters, int minimumTotalAcquisitions,
+            double minimumNisarCoveragePercent,
+            String pinnedImageId, UUID authenticationSessionId, Consumer<String> logConsumer) {
+        return acquireBatch(batch, executionId, batchAoiFile, start, end, marginMeters,
+                minimumTotalAcquisitions, minimumNisarCoveragePercent,
+                pinnedImageId, authenticationSessionId, logConsumer, () -> false);
+    }
+
+    public BatchInputs acquireBatch(
+            InSAR4SMDataBatch batch, String executionId, String batchAoiFile,
+            Instant start, Instant end, int marginMeters, int minimumTotalAcquisitions,
+            double minimumNisarCoveragePercent,
+            String pinnedImageId, UUID authenticationSessionId, Consumer<String> logConsumer,
+            BooleanSupplier stop) {
         Objects.requireNonNull(batch);
+        Objects.requireNonNull(stop);
+        validateCoverageThreshold(minimumNisarCoveragePercent);
         Objects.requireNonNull(logConsumer);
         start = Objects.requireNonNull(start).truncatedTo(ChronoUnit.SECONDS);
         end = Objects.requireNonNull(end).truncatedTo(ChronoUnit.SECONDS);
@@ -115,9 +151,12 @@ public class InSAR4SMDataBatchService {
             try {
                 reuse.releaseCopies(batch);
                 var local = reuse.tryReuse(batch, start, end, marginMeters, minimumTotalAcquisitions, stop,
-                        candidate -> probe(candidate, executionId, aoi, pinnedImageId, logConsumer, stop));
+                        candidate -> probe(candidate.withMinimumNisarCoveragePercent(minimumNisarCoveragePercent),
+                                executionId, aoi, pinnedImageId, logConsumer, stop));
                 if (local.isPresent()) {
-                    BatchInputs candidate = local.get().inputs();
+                    // Stored archive data is reusable, but its old coverage policy is not.
+                    BatchInputs candidate = local.get().inputs()
+                            .withMinimumNisarCoveragePercent(minimumNisarCoveragePercent);
                     batch.setHistoricalPeriod(candidate.start(), candidate.end());
                     batch.setDemAvailable(true);
                     batch.setEra5Available(true);
@@ -142,7 +181,8 @@ public class InSAR4SMDataBatchService {
                         start, era5End, pinnedImageId, authenticationSessionId, logConsumer), "era5-batch-acquire", id, aoi);
                 batch.setEra5Available(true);
                 batch.markReady();
-                return new BatchInputs(id, start, end, marginMeters, minimumTotalAcquisitions, chips, era5End);
+                return new BatchInputs(id, start, end, marginMeters, minimumTotalAcquisitions,
+                        chips, era5End, minimumNisarCoveragePercent);
             } catch (RuntimeException exception) {
                 batch.markFailed();
                 throw exception;
@@ -200,9 +240,10 @@ public class InSAR4SMDataBatchService {
         checkStop(stop);
         PythonEvent sar = requireCompleted(sarService.assessBatchCoverage(executionId, id, aoiCode,
                 inputs.start(), inputs.end(), inputs.marginMeters(), inputs.minimumTotalAcquisitions(),
-                inputs.chipFiles(), pinnedImageId, logConsumer), "nisar-batch-coverage", id, aoiCode);
+                inputs.minimumNisarCoveragePercent(), inputs.chipFiles(),
+                pinnedImageId, logConsumer), "nisar-batch-coverage", id, aoiCode);
         return new CoverageAssessment(coverage(dem), coverage(era5),
-                coverage(sar), dem, era5, sar);
+                nisarCoverage(sar, inputs.minimumNisarCoveragePercent()), dem, era5, sar);
     }
 
     public LocalInputs prepareFromBatch(
@@ -232,7 +273,7 @@ public class InSAR4SMDataBatchService {
         CoverageAssessment assessment = assessBatchCoverageInternal(batch, inputs, executionId,
                 aoiId, aoiCode, pinnedImageId, logConsumer);
         if (!assessment.fullyCovered()) {
-            throw new IllegalStateException("AOI is not fully covered by the active batch.");
+            throw new IllegalStateException("AOI does not meet the active batch coverage requirements.");
         }
         UUID id = inputs.batchId();
         PythonEvent dem = requireCompleted(demService.executeFromBatch(executionId, id, aoiCode,
@@ -245,8 +286,11 @@ public class InSAR4SMDataBatchService {
                 inputs.start(), inputs.era5End(), pinnedImageId, logConsumer), "era5-batch-local", id, aoiCode);
         PythonEvent sar = requireCompleted(sarService.executeFromBatch(executionId, id, aoiCode,
                 inputs.start(), inputs.end(), inputs.marginMeters(), inputs.minimumTotalAcquisitions(),
-                inputs.chipFiles(), demFile, pinnedImageId, logConsumer), "nisar-batch-local", id, aoiCode);
-        batch.markProcessing();
+                inputs.minimumNisarCoveragePercent(), inputs.chipFiles(), demFile,
+                pinnedImageId, logConsumer), "nisar-batch-local", id, aoiCode);
+        requireReportedCoverageThreshold(sar, inputs.minimumNisarCoveragePercent());
+        // Local input preparation is also used during dry-acquisition screening.
+        // The scheduler marks the batch PROCESSING only when dispatching actual processing.
         return new LocalInputs(dem, era5, sar);
     }
 
@@ -272,6 +316,33 @@ public class InSAR4SMDataBatchService {
     private boolean coverage(PythonEvent event) {
         return event.coverageAssessment().orElseThrow(() ->
                 new IllegalStateException("Missing explicit batch coverage assessment."));
+    }
+
+    private static void validateCoverageThreshold(double percent) {
+        if (!InSAR4SMExecutionConfiguration.isValidMinimumNisarCoveragePercent(percent)) {
+            throw new IllegalArgumentException("Minimum NISAR AOI coverage must be a number in (0, 100].");
+        }
+    }
+
+    private static void requireReportedCoverageThreshold(PythonEvent event, double expected) {
+        JsonNode threshold = event.payload().path("minimumCoveragePercent");
+        if (!threshold.isNumber() || Double.compare(threshold.doubleValue(), expected) != 0) {
+            throw new IllegalStateException("NISAR result does not report the requested coverage threshold.");
+        }
+    }
+
+    private boolean nisarCoverage(PythonEvent event, double minimumPercent) {
+        requireReportedCoverageThreshold(event, minimumPercent);
+        JsonNode actual = event.payload().path("aoiCoveragePercent");
+        JsonNode eligible = event.payload().path("meetsCoverageThreshold");
+        double percent = actual.doubleValue();
+        boolean covered = coverage(event);
+        if (!actual.isNumber() || !Double.isFinite(percent) || percent < 0 || percent > 100
+                || !eligible.isBoolean() || eligible.booleanValue() != covered
+                || covered != (percent >= minimumPercent)) {
+            throw new IllegalStateException("Inconsistent NISAR AOI coverage assessment.");
+        }
+        return covered;
     }
 
     // Keep the entire last UTC acquisition day for the representative orbit hour.

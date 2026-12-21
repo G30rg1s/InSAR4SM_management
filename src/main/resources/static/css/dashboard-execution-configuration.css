@@ -48,7 +48,7 @@
     flex-wrap: wrap;
     font-weight: 600;
 }
-.execution-configuration-dialog #cfg-workers {
+.execution-configuration-dialog :is(#cfg-workers, #cfg-minimum-coverage) {
     width: 96px;
     min-height: 38px;
     padding: 6px 10px;
@@ -58,12 +58,12 @@
     color: inherit;
     font: inherit;
 }
-.execution-configuration-dialog #cfg-workers:disabled { background: #e8eef2; color: #506471; }
-.execution-configuration-dialog #cfg-workers:is(:out-of-range, [aria-invalid="true"]) {
+.execution-configuration-dialog :is(#cfg-workers, #cfg-minimum-coverage):disabled { background: #e8eef2; color: #506471; }
+.execution-configuration-dialog :is(#cfg-workers, #cfg-minimum-coverage):is(:out-of-range, [aria-invalid="true"]) {
     border-color: #b62d3b;
     background: #fff2f2;
 }
-.execution-configuration-dialog :is(#cfg-workers-help, #cfg-message) { color: #506471; font-size: .875rem; }
+.execution-configuration-dialog :is(#cfg-workers-help, #cfg-coverage-help, #cfg-message) { color: #506471; font-size: .875rem; }
 .execution-configuration-dialog #cfg-message:not(:empty) { margin: 10px 0; }
 .execution-configuration-dialog #cfg-recommendation { font-weight: 600; font-variant-numeric: tabular-nums; }
 .execution-configuration-dialog :is(#cfg-message, #cfg-recommendation):is(.warning, .error, .success):not(:empty) {
@@ -147,4 +147,18 @@
     .execution-configuration-dialog #cfg-usability > div { align-items: flex-start; flex-direction: column; gap: 3px; }
     .execution-configuration-dialog footer button { flex: 1 1 auto; min-height: 44px; }
     .execution-configuration-dialog #cfg-start { flex-basis: 100%; }
+}
+
+/* NISAR coverage configuration */
+.execution-configuration-dialog #cfg-minimum-coverage {
+    box-sizing: border-box;
+    max-width: 100%;
+    font-variant-numeric: tabular-nums;
+}
+.execution-configuration-dialog #cfg-minimum-coverage:invalid:not(:disabled) {
+    border-color: #b62d3b;
+    background: #fff2f2;
+}
+@media (max-width: 520px) {
+    .execution-configuration-dialog label[for="cfg-minimum-coverage"] { gap: 6px; }
 }

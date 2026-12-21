@@ -1,5 +1,7 @@
 package InSAR4SMCore.InSAR4SMExecution.Acquisition;
 
+import InSAR4SMCore.InSAR4SMExecution.Jobs.InSAR4SMAOISchedulingService.PreparationResult;
+import InSAR4SMCore.InSAR4SMExecution.Jobs.InSAR4SMExecutionService.PipelineOutcome;
 import jakarta.annotation.PreDestroy;
 import org.springframework.stereotype.Service;
 import java.util.Objects;
@@ -9,26 +11,65 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
-/** One predictive acquisition slot. The scheduler owns durable batch/AOI reservations. */
+/**
+ * One predictive acquisition slot, counted in the configured worker budget.
+ * A reservation covers the complete next-batch preparation, not just downloads.
+ * The scheduler owns durable batch/AOI reservations and membership.
+ */
 @Service
 public class InSAR4SMPredictiveAcquisitionManager {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private Slot slot;
     private boolean closed;
 
-    public record PreparedBatch(InSAR4SMDataBatch batch,
-                                InSAR4SMDataBatchService.BatchInputs inputs) {
+    /** The scheduler's actual classification outcome, including non-success outcomes. */
+    public record PreparedBatch(InSAR4SMDataBatch batch, PreparationResult preparation) {
         public PreparedBatch {
             Objects.requireNonNull(batch);
-            Objects.requireNonNull(inputs);
-            if (!batch.getBatchId().equals(inputs.batchId()) || !batch.isReady()) {
-                throw new IllegalArgumentException("Prepared batch identity or state mismatch.");
+            Objects.requireNonNull(preparation);
+            Objects.requireNonNull(preparation.outcome());
+            if (preparation.eligibleCount() < 0
+                    || preparation.inputs() != null
+                    && !batch.getBatchId().equals(preparation.inputs().batchId())) {
+                throw new IllegalArgumentException("Invalid predictive preparation result.");
             }
+            if (preparation.outcome() == PipelineOutcome.COMPLETED
+                    && preparation.assignmentsComplete()
+                    && (preparation.inputs() == null || !batch.isReady())) {
+                throw new IllegalArgumentException("Classified batch has no ready inputs.");
+            }
+        }
+
+        /**
+         * Source compatibility with seed-only callers. Such a result has not
+         * been classified, and start() deliberately refuses to publish it
+         * as successful preparation.
+         */
+        @Deprecated
+        public PreparedBatch(InSAR4SMDataBatch batch, InSAR4SMDataBatchService.BatchInputs inputs) {
+            this(batch, new PreparationResult(PipelineOutcome.COMPLETED,
+                    Objects.requireNonNull(inputs), false, 0));
+        }
+
+        public InSAR4SMDataBatchService.BatchInputs inputs() { return preparation.inputs(); }
+        public PipelineOutcome outcome() { return preparation.outcome(); }
+        public boolean assignmentsComplete() { return preparation.assignmentsComplete(); }
+        public int eligibleCount() { return preparation.eligibleCount(); }
+
+        public boolean readyForProcessing() {
+            return outcome() == PipelineOutcome.COMPLETED && assignmentsComplete()
+                    && inputs() != null && batch.isReady() && !batch.hasActiveAois();
         }
     }
 
-    /** Acquire and screen a durably reserved next batch using existing pipeline logic.
-     * Observe stopRequested between operations; retain incomplete data on failure. */
+    /**
+     * Run the scheduler's complete prepareBatch operation: online seed/time
+     * extension, coverage and dry acquisition screening for all eligible AOIs,
+     * and atomic membership publication. This callback MUST also run on an
+     * early stop, so the scheduler can release its preparation reservation.
+     * Return the actual outcome; do not convert insufficient data, pause or
+     * credentials-required into a successful classification.
+     */
     @FunctionalInterface
     public interface Preparation {
         PreparedBatch prepare(BooleanSupplier stopRequested) throws Exception;
@@ -45,7 +86,11 @@ public class InSAR4SMPredictiveAcquisitionManager {
         }
     }
 
-    /** Start only after scheduler reservation and resource admission have succeeded. */
+    /**
+     * Start only after scheduler reservation and resource admission have
+     * succeeded. If this call returns false or throws, the caller must release
+     * that unstarted scheduler preparation reservation.
+     */
     public synchronized boolean start(UUID jobId, UUID processingBatchId,
                                       UUID nextBatchId, Preparation preparation) {
         Objects.requireNonNull(jobId);
@@ -58,17 +103,33 @@ public class InSAR4SMPredictiveAcquisitionManager {
         if (closed) throw new IllegalStateException("Predictive manager is closed.");
         if (slot != null) return false;
         Slot next = new Slot(jobId, nextBatchId);
-        next.future = executor.submit(() -> {
-            if (next.stop.get()) throw new InterruptedException("Preparation stopped.");
-            PreparedBatch result = Objects.requireNonNull(preparation.prepare(next.stop::get));
-            if (!jobId.equals(result.batch().getJobId())
-                    || !nextBatchId.equals(result.batch().getBatchId())) {
-                throw new IllegalStateException("Unexpected predictive batch identity.");
-            }
-            return result;
-        });
+        // Publish the slot under the monitor before handing off to the executor.
+        // isPreparing/occupiesWorker cannot see an unregistered submitted task.
         slot = next;
-        return true;
+        try {
+            next.future = executor.submit(() -> {
+                // Even if stop was requested before the worker started, enter
+                // the scheduler callback. It owns release of the reservation.
+                PreparedBatch result = Objects.requireNonNull(preparation.prepare(next.stop::get));
+                if (!jobId.equals(result.batch().getJobId())
+                        || !nextBatchId.equals(result.batch().getBatchId())) {
+                    throw new IllegalStateException("Unexpected predictive batch identity.");
+                }
+                if (result.batch().hasActiveAois()) {
+                    throw new IllegalStateException("Predictive preparation returned with active AOI leases.");
+                }
+                if (result.outcome() == PipelineOutcome.COMPLETED && !result.readyForProcessing()) {
+                    throw new IllegalStateException("Predictive batch classification is incomplete.");
+                }
+                return result;
+            });
+            return true;
+        } catch (RuntimeException failure) {
+            // No submitted task: the caller must release the scheduler's
+            // unstarted preparation reservation.
+            slot = null;
+            throw failure;
+        }
     }
 
     public synchronized Optional<UUID> reservedBatch(UUID jobId) {
@@ -81,13 +142,31 @@ public class InSAR4SMPredictiveAcquisitionManager {
         return reservedBatch(jobId).isPresent() && !slot.future.isDone();
     }
 
+    /**
+     * Pass as the processing manager's acquisitionReserved supplier, bound to
+     * the exact reserved batch. True while submitted or executing, including
+     * classification and callback cleanup. False as soon as the task exits,
+     * even if its result still awaits acknowledgement. No future is cancelled:
+     * a stop request alone must never release the worker budget.
+     */
+    public synchronized boolean occupiesWorker(UUID jobId, UUID batchId) {
+        Objects.requireNonNull(jobId);
+        Objects.requireNonNull(batchId);
+        if (slot == null) return false;
+        Slot current = requireSlot(jobId, batchId);
+        return !current.future.isDone();
+    }
+
     /** Cooperative stop: do not release the slot while a container may still use its files. */
     public synchronized void requestStop(UUID jobId) {
         if (reservedBatch(jobId).isPresent()) slot.stop.set(true);
     }
 
-    /** Call after current workers drain. Failure is propagated, never treated as readiness.
-     * An interrupted waiter leaves the slot intact for later recovery. */
+    /**
+     * Call after current workers drain. Expected pipeline outcomes are returned
+     * unchanged; unexpected failures are propagated. An interrupted waiter
+     * leaves the slot intact for later recovery.
+     */
     public PreparedBatch await(UUID jobId, UUID batchId)
             throws InterruptedException, ExecutionException {
         Slot current;
@@ -97,7 +176,11 @@ public class InSAR4SMPredictiveAcquisitionManager {
         return current.future.get();
     }
 
-    /** Scheduler calls only after persisting the outcome and transferring ownership. */
+    /**
+     * Release batch ownership only after preparation has exited and the caller
+     * has handled its scheduler outcome. Until then no new predictive batch
+     * may start, even though its processing worker slot is available.
+     */
     public synchronized void acknowledge(UUID jobId, UUID batchId) {
         Slot current = requireSlot(jobId, batchId);
         if (!current.future.isDone()) {

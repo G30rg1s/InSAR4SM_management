@@ -10,6 +10,9 @@ import InSAR4SMCore.InSAR4SMWebInterface.DashboardStore;
 import InSAR4SMCore.InSAR4SMExecution.Jobs.InSAR4SMAOIExecution.Stage;
 import InSAR4SMCore.InSAR4SMExecution.Processing.InSAR4SMScientificPipeline;
 import InSAR4SMCore.InSAR4SMExecution.Processing.InSAR4SMScientificPipeline.BatchExecution;
+import InSAR4SMCore.InSAR4SMExecution.Processing.InSAR4SMScientificPipeline.BatchPreparation;
+import InSAR4SMCore.InSAR4SMExecution.Jobs.InSAR4SMAOISchedulingService.PreparationResult;
+import InSAR4SMCore.InSAR4SMExecution.Acquisition.InSAR4SMPredictiveAcquisitionManager.PreparedBatch;
 import InSAR4SMCore.InSAR4SMExecution.Jobs.InSAR4SMAOISchedulingService.Selection;
 import InSAR4SMCore.InSAR4SMExecution.Jobs.InSAR4SMAOISchedulingService.RetainedBatchException;
 import com.github.dockerjava.api.DockerClient;
@@ -31,6 +34,7 @@ import java.time.ZoneId;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import InSAR4SMCore.InSAR4SMExecution.Jobs.InSAR4SMExecutionRepository.ProgressUpdate;
@@ -342,7 +346,10 @@ public class InSAR4SMExecutionService {
     }
     public synchronized InSAR4SMExecutionJob pause(UUID id) {
         if(id == null || !id.equals(activeJob) || get(id).status()!=RUNNING) throw new IllegalStateException("Job is not running.");
-        repository.jobStatus(id,PAUSE_REQUESTED,"Pause after current AOI"); return get(id);
+        repository.jobStatus(id,PAUSE_REQUESTED,"Pause after active processing AOIs; stop acquisition");
+        parallel.stopDispatch(id);
+        predictive.requestStop(id);
+        return get(id);
     }
     private static String requiredImageId(String imageId) {
         if (imageId == null || imageId.isBlank()) {
@@ -369,7 +376,7 @@ public class InSAR4SMExecutionService {
             throw new IllegalStateException("Job cannot be resumed.");
         }
 
-        // The scheduler restores/validates its durable checkpoint on next().
+        // The scheduler restores/validates its durable checkpoint before preparation.
         // The old pipeline's canResumeInterrupted() returns false unconditionally.
         // Instead, verify that the previous worker and Docker containers are gone.
         requireNoScientificContainers();
@@ -443,6 +450,12 @@ public class InSAR4SMExecutionService {
                 }
 
                 requireResourceAdmission(current.configuration());
+                // No prepared ticket from the old attempt/image may enter a
+                // new processing run. Local batch files and SQL assignments stay intact.
+                if (parallel.isActive(id) || predictive.reservedBatch(id).isPresent()) {
+                    throw new IllegalStateException("Previous batch workers have not drained.");
+                }
+                scheduling.reloadOnRestart(id);
                 prepareRestart(current, retry, imageId);
                 sessions.put(id, session);
                 if (old != null && !old.equals(session)) authentication.closeSession(old);
@@ -504,6 +517,8 @@ public class InSAR4SMExecutionService {
 
             if (id.equals(activeJob)) {
                 repository.jobStatus(id, CANCEL_REQUESTED, "Cancellation requested");
+                parallel.stopDispatch(id);
+                predictive.requestStop(id);
                 pipeline = pipelineProvider.getIfAvailable();
             } else {
                 if (repository.findRunningAoi(id).isPresent()) {
@@ -546,7 +561,7 @@ public class InSAR4SMExecutionService {
 
     /** Used between AOIs and during the scheduler's interval, not within a science run. */
     private synchronized boolean stopBeforeNext(UUID id, AtomicReference<String> storageStop) {
-        if (cancelled(id) || get(id).status() == PAUSE_REQUESTED) return true;
+        if (cancelled(id) || get(id).status() == PAUSE_REQUESTED || storageStop.get() != null) return true;
         var storage = storagePauseReason();
         storage.ifPresent(storageStop::set);
         return storage.isPresent();
@@ -607,226 +622,378 @@ public class InSAR4SMExecutionService {
         repository.jobStatus(id, PAUSED, reason + " Data retained; resume after freeing space.");
     }
 
-    private record WorkerResult(BatchExecution execution, String storageStop) {}
-
-    private WorkerResult executeSelection(UUID id, InSAR4SMExecutionJob job,
-                                          InSAR4SMScientificPipeline scientific, Selection selection, UUID session) {
+    /** All acquisition/preparation is performed by the single acquisition slot.
+     * The scheduler records status, local leases and final batch membership.
+     * No AOI storage, SoilGrids, SAR or dry-search work is repeated by a
+     * processing worker after receiving a prepared ticket.
+     */
+    private BatchPreparation prepareSelection(UUID id, InSAR4SMExecutionJob job,
+            InSAR4SMScientificPipeline scientific, Selection selection, UUID session,
+            BooleanSupplier stop, AtomicReference<String> storageStop) {
         var aoi = selection.aoi();
         var target = selection.batch().getTargetDate();
-        BatchExecution execution;
-        String preparationStorageStop = null;
         try {
-            if (cancelled(id)) {
-                execution = new BatchExecution(PipelineOutcome.CANCELLED, selection.inputs());
-            } else if (session == null || !authentication.sessionExists(session)
+            if (stop.getAsBoolean()) return new BatchPreparation(PipelineOutcome.CANCELLED, selection.inputs());
+            if (session == null || !authentication.sessionExists(session)
                     || !authentication.hasCredentials(session)) {
-                execution = new BatchExecution(PipelineOutcome.CREDENTIALS_REQUIRED, selection.inputs());
-            } else {
-                requireExecutionStorage();
-                repository.stage(id, aoi.aoiId(), RUNNING, Stage.AOI_PREPARATION, target, null);
-                store.prepare(aoi.aoiId());
-                if (cancelled(id)) throw new InterruptedException("Cancelled");
-                requireExecutionStorage();
-                repository.stage(id, aoi.aoiId(), RUNNING, Stage.SOILGRIDS, target, null);
-                var entity = aois.findById(aoi.aoiId()).orElseThrow();
-                soilGrids.acquireData(entity);
-                if (!store.refreshSoilGridsStatus(entity)) {
-                    throw new IllegalStateException("SoilGrids validation failed.");
-                }
-                if (cancelled(id)) throw new InterruptedException("Cancelled");
-                requireExecutionStorage();
-
-                var context = new PipelineContext(id, aoi.aoiId(), aoi.aoiCode(), target,
-                        job.configuration(), job.imageId(), session,
-                        () -> cancelled(id),
-                        stage -> repository.stage(id, aoi.aoiId(), RUNNING, stage, target, null),
-                        progress -> publishProgress(id, aoi.aoiId(), progress));
-                execution = selection.seed()
-                        ? scientific.executeSeed(context, selection.batch(), selection.batchAoiFile())
-                        : scientific.executeLocalReserved(context, selection.batch(), selection.inputs());
+                return new BatchPreparation(PipelineOutcome.CREDENTIALS_REQUIRED, selection.inputs());
             }
-        } catch (StoragePauseException exception) {
-            preparationStorageStop = exception.getMessage();
-            execution = new BatchExecution(PipelineOutcome.FAILED, selection.inputs());
-        } catch (InterruptedException exception) {
-            if (!cancelled(id)) Thread.currentThread().interrupt();
-            execution = new BatchExecution(PipelineOutcome.CANCELLED, selection.inputs());
-        } catch (Exception exception) {
-            LOGGER.warn("AOI {} failed before pipeline outcome: {}", aoi.aoiCode(),
-                    exception.getClass().getSimpleName());
-            execution = new BatchExecution(cancelled(id) ? PipelineOutcome.CANCELLED
-                    : PipelineOutcome.FAILED, selection.inputs());
-        }
-
-        return new WorkerResult(execution, preparationStorageStop);
-    }
-
-    private WorkerResult preparePredictive(UUID id, InSAR4SMExecutionJob job,
-                                           InSAR4SMScientificPipeline scientific, Selection selection, UUID session,
-                                           BooleanSupplier stop) {
-        var aoi = selection.aoi();
-        var target = selection.batch().getTargetDate();
-        try {
-            if (stop.getAsBoolean()) throw new InterruptedException();
             requireExecutionStorage();
+            repository.stage(id, aoi.aoiId(), RUNNING, Stage.AOI_PREPARATION, target, null);
             store.prepare(aoi.aoiId());
+            if (stop.getAsBoolean()) return new BatchPreparation(PipelineOutcome.CANCELLED, selection.inputs());
+            requireExecutionStorage();
+            repository.stage(id, aoi.aoiId(), RUNNING, Stage.SOILGRIDS, target, null);
             var entity = aois.findById(aoi.aoiId()).orElseThrow();
             soilGrids.acquireData(entity);
-            if (!store.refreshSoilGridsStatus(entity)) throw new IllegalStateException("SoilGrids validation failed");
-            if (stop.getAsBoolean()) throw new InterruptedException();
+            if (!store.refreshSoilGridsStatus(entity)) {
+                throw new IllegalStateException("SoilGrids validation failed.");
+            }
+            if (stop.getAsBoolean()) return new BatchPreparation(PipelineOutcome.CANCELLED, selection.inputs());
+            requireExecutionStorage();
             var context = new PipelineContext(id, aoi.aoiId(), aoi.aoiCode(), target,
-                    job.configuration(), job.imageId(), session, stop, stage -> {}, progress -> {});
-            var prepared = scientific.prepareSeed(context, selection.batch(), selection.batchAoiFile());
-            return new WorkerResult(new BatchExecution(prepared.outcome(), prepared.inputs()), null);
-        } catch (Exception ex) {
-            return new WorkerResult(new BatchExecution(stop.getAsBoolean() ? PipelineOutcome.CANCELLED
-                    : PipelineOutcome.FAILED, null), storagePauseReason().orElse(null));
+                    job.configuration(), job.imageId(), session, stop,
+                    stage -> repository.stage(id, aoi.aoiId(), RUNNING, stage, target, null),
+                    progress -> publishProgress(id, aoi.aoiId(), progress));
+            BatchPreparation result = selection.seed()
+                    ? scientific.prepareSeed(context, selection.batch(), selection.batchAoiFile())
+                    : scientific.prepareLocalReserved(context, selection.batch(), selection.inputs());
+            if (result.outcome() != PipelineOutcome.COMPLETED)
+                storagePauseReason().ifPresent(reason -> storageStop.compareAndSet(null, reason));
+            return result;
+        } catch (StoragePauseException exception) {
+            storageStop.compareAndSet(null, exception.getMessage());
+            return new BatchPreparation(PipelineOutcome.CANCELLED, selection.inputs());
+        } catch (InterruptedException exception) {
+            if (!stop.getAsBoolean()) Thread.currentThread().interrupt();
+            return new BatchPreparation(PipelineOutcome.CANCELLED, selection.inputs());
+        } catch (Exception exception) {
+            LOGGER.warn("AOI {} preparation failed: {}", aoi.aoiCode(), exception.getClass().getSimpleName());
+            storagePauseReason().ifPresent(reason -> storageStop.compareAndSet(null, reason));
+            return new BatchPreparation(stop.getAsBoolean() || storageStop.get() != null
+                    ? PipelineOutcome.CANCELLED : PipelineOutcome.FAILED, selection.inputs());
         }
     }
 
-    private void drainPredictive(UUID id, Selection selection, AtomicReference<WorkerResult> result) {
-        if (selection == null) return;
+    private PreparationResult prepareBatch(UUID id, InSAR4SMExecutionJob job,
+            InSAR4SMScientificPipeline scientific, Selection reservation, UUID session,
+            BooleanSupplier stop, AtomicReference<String> storageStop) throws Exception {
+        return scheduling.prepareBatch(reservation,
+                selection -> prepareSelection(id, job, scientific, selection, session, stop, storageStop),
+                stop);
+    }
+
+    /** Processing tasks own only their own AOI lease and prepared ticket. */
+    private BatchExecution executePrepared(UUID id, InSAR4SMExecutionJob job,
+            InSAR4SMScientificPipeline scientific, Selection selection, UUID session,
+            AtomicReference<String> storageStop) {
+        var aoi = selection.aoi();
+        var target = selection.batch().getTargetDate();
+        try {
+            if (cancelled(id) || storageStop.get() != null)
+                return new BatchExecution(PipelineOutcome.CANCELLED, selection.inputs());
+            if (session == null || !authentication.sessionExists(session)
+                    || !authentication.hasCredentials(session))
+                return new BatchExecution(PipelineOutcome.CREDENTIALS_REQUIRED, selection.inputs());
+            requireExecutionStorage();
+            repository.stage(id, aoi.aoiId(), RUNNING, Stage.PROCESSING, target, null);
+            var context = new PipelineContext(id, aoi.aoiId(), aoi.aoiCode(), target,
+                    job.configuration(), job.imageId(), session,
+                    () -> cancelled(id) || storageStop.get() != null,
+                    stage -> repository.stage(id, aoi.aoiId(), RUNNING, stage, target, null),
+                    progress -> publishProgress(id, aoi.aoiId(), progress));
+            return scientific.executePreparedReserved(context, selection.batch(), selection.prepared());
+        } catch (StoragePauseException exception) {
+            storageStop.compareAndSet(null, exception.getMessage());
+            return new BatchExecution(PipelineOutcome.CANCELLED, selection.inputs());
+        } catch (Exception exception) {
+            LOGGER.warn("AOI {} processing failed: {}", aoi.aoiCode(), exception.getClass().getSimpleName());
+            if (exception instanceof InterruptedException && !cancelled(id)) Thread.currentThread().interrupt();
+            return new BatchExecution(cancelled(id) || storageStop.get() != null
+                    ? PipelineOutcome.CANCELLED : PipelineOutcome.FAILED, selection.inputs());
+        }
+    }
+
+    /** Persist each outcome before its worker takes another AOI from the queue.
+     * Only the scheduler's committed batch members can reach this method.
+     */
+    private PipelineOutcome processSelection(UUID id, InSAR4SMExecutionJob job,
+            InSAR4SMScientificPipeline scientific, Selection selection, UUID session,
+            AtomicReference<String> storageStop, AtomicBoolean blocked) {
+        var aoi = selection.aoi();
+        var batch = selection.batch();
+        var target = batch.getTargetDate();
+        if (selection.seed() || selection.prepared() == null || aoi.batchNumber() == null)
+            throw new IllegalStateException("Unclassified AOI cannot enter processing.");
+        if (!batch.tryAcquireAoi(aoi.aoiId()))
+            throw new IllegalStateException("Prepared AOI lease unavailable.");
+        try {
+            var execution = executePrepared(id, job, scientific, selection, session, storageStop);
+            PipelineOutcome outcome = Objects.requireNonNull(execution.outcome());
+            if (outcome != PipelineOutcome.COMPLETED) {
+                storagePauseReason().ifPresent(reason -> storageStop.compareAndSet(null, reason));
+                if (cancelled(id) || storageStop.get() != null) outcome = PipelineOutcome.CANCELLED;
+            }
+            if (outcome == PipelineOutcome.COMPLETED && (!batch.isProcessed(aoi.aoiId())
+                    || !batch.isReady() || execution.inputs() == null))
+                throw new IllegalStateException("Unconfirmed scientific completion.");
+            if (outcome != PipelineOutcome.COMPLETED && batch.isProcessed(aoi.aoiId()))
+                throw new IllegalStateException("Processed AOI outcome requires reconciliation.");
+
+            // Stop admitting new processing work after failure, credential
+            // interruption or cancellation; in-flight work keeps its lease.
+            if (outcome != PipelineOutcome.COMPLETED && outcome != PipelineOutcome.INSUFFICIENT_DATA)
+                blocked.set(true);
+            var latest = repository.findAoi(id, aoi.aoiId()).orElseThrow();
+            if (latest.status().isTerminal())
+                throw new IllegalStateException("AOI already has a terminal management status.");
+            switch (outcome) {
+                case CANCELLED -> repository.stage(id, aoi.aoiId(), INTERRUPTED, latest.stage(),
+                        target, "Interrupted; data retained");
+                case CREDENTIALS_REQUIRED -> repository.stage(id, aoi.aoiId(), CREDENTIALS_REQUIRED,
+                        Stage.AUTHENTICATION, target, "Updated credentials required");
+                default -> {
+                    var status = InSAR4SMExecutionStatus.valueOf(outcome.name());
+                    repository.stage(id, aoi.aoiId(), status, Stage.FINISHED, target, status.name());
+                }
+            }
+            scheduling.recordOutcome(selection, new BatchExecution(outcome, execution.inputs()));
+            return outcome;
+        } finally {
+            batch.releaseAoi(aoi.aoiId());
+        }
+    }
+
+    /** A predictive task is never cancelled as a Future: await its actual exit. */
+    private PreparedBatch drainPredictive(UUID id, Selection selection)
+            throws InterruptedException, ExecutionException {
         UUID batchId = selection.batch().getBatchId();
         boolean interrupted = false;
         try {
             for (;;) {
-                try { predictive.await(id, batchId); break; }
-                catch (InterruptedException ex) { interrupted = true; predictive.requestStop(id); }
-                catch (ExecutionException ex) { break; }
+                try { return predictive.await(id, batchId); }
+                catch (InterruptedException ex) {
+                    interrupted = true;
+                    predictive.requestStop(id);
+                }
             }
-            var value = result.get();
-            scheduling.recordPredictivePreparation(selection, value == null
-                    ? new BatchExecution(PipelineOutcome.FAILED, null) : value.execution());
         } finally {
-            predictive.acknowledge(id, batchId);
-            if (interrupted) Thread.currentThread().interrupt();
+            try { predictive.acknowledge(id, batchId); }
+            finally { if (interrupted) Thread.currentThread().interrupt(); }
+        }
+    }
+
+    private record GroupResult(Set<PipelineOutcome> outcomes, PreparedBatch successor,
+                               boolean allSubmitted) {}
+
+    /** Submit the whole classified queue, not merely the first N AOIs.
+     * Only one predictive batch may coexist, counting against the total N.
+     */
+    private GroupResult processGroup(UUID id, InSAR4SMExecutionJob job,
+            InSAR4SMScientificPipeline scientific, List<Selection> group, UUID session,
+            AtomicReference<String> storageStop) throws Exception {
+        int workers = job.configuration().getParallelWorkers();
+        Map<Long, Selection> selected = new LinkedHashMap<>();
+        group.forEach(selection -> selected.put(selection.aoi().aoiId(), selection));
+        Set<Long> started = ConcurrentHashMap.newKeySet();
+        Set<PipelineOutcome> outcomes = ConcurrentHashMap.newKeySet();
+        var blocked = new AtomicBoolean();
+        Selection next = null;
+        PreparedBatch successor = null;
+        boolean normalDrain = false;
+        boolean allSubmitted = false;
+        try {
+            // Reserve the acquisition position before dispatching processing.
+            // Serial mode never starts a predictive worker.
+            if (workers > 1 && !stopBeforeNext(id, storageStop)) {
+                var reservation = scheduling.reservePredictive(id).orElse(null);
+                if (reservation != null) {
+                    boolean accepted = false;
+                    try {
+                        accepted = predictive.start(id, group.getFirst().batch().getBatchId(),
+                                reservation.batch().getBatchId(), stop -> {
+                                    BooleanSupplier shouldStop = () -> stop.getAsBoolean()
+                                            || blocked.get() || stopBeforeNext(id, storageStop);
+                                    return new PreparedBatch(reservation.batch(),
+                                            prepareBatch(id, job, scientific, reservation,
+                                                    session, shouldStop, storageStop));
+                                });
+                        if (!accepted) throw new IllegalStateException("Predictive slot already reserved.");
+                        next = reservation;
+                    } finally {
+                        if (!accepted) scheduling.releaseUnstartedPreparation(reservation);
+                    }
+                }
+            }
+            final Selection predictiveSelection = next;
+            var results = parallel.executeBatch(id, workers,
+                    group.stream().map(Selection::aoi).toList(),
+                    () -> !blocked.get() && !stopBeforeNext(id, storageStop),
+                    () -> predictiveSelection != null
+                            && predictive.occupiesWorker(id, predictiveSelection.batch().getBatchId()),
+                    aoi -> {
+                        started.add(aoi.aoiId());
+                        try {
+                            var outcome = processSelection(id, job, scientific,
+                                    selected.get(aoi.aoiId()), session, storageStop, blocked);
+                            outcomes.add(outcome);
+                            return outcome;
+                        } catch (RuntimeException exception) {
+                            blocked.set(true);
+                            throw exception;
+                        }
+                    });
+            // Scientific failures are typed outcomes. Exceptions from status /
+            // checkpoint bookkeeping require fail-closed reconciliation.
+            for (var result : results.completed()) {
+                if (!result.succeeded())
+                    throw new IllegalStateException("Processing outcome requires reconciliation.", result.failure());
+            }
+            allSubmitted = results.notStarted().isEmpty();
+            normalDrain = true;
+        } finally {
+            try {
+                if (next != null) {
+                    if (!normalDrain || blocked.get() || Thread.currentThread().isInterrupted())
+                        predictive.requestStop(id);
+                    successor = drainPredictive(id, next);
+                }
+            } finally {
+                // Both managers have drained their tasks before we return
+                // unstarted reservations. Submitted workers finalize their
+                // own outcomes and leases even if the orchestration is interrupted.
+                scheduling.releaseUnstartedSelections(group.stream()
+                        .filter(selection -> !started.contains(selection.aoi().aoiId())).toList());
+            }
+        }
+        return new GroupResult(Set.copyOf(outcomes), successor, allSubmitted);
+    }
+
+    /** Called with no running scientific work, under the lifecycle monitor. */
+    private void finishBlocked(UUID id, PipelineOutcome outcome) {
+        switch (outcome) {
+            case FAILED -> {
+                if (get(id).failedAois() > 0) failRetainedJob(id, "AOI failed; batch retained for retry");
+                else repository.jobStatus(id, INTERRUPTED, "Batch requires reconciliation; data retained");
+            }
+            case CREDENTIALS_REQUIRED -> repository.jobStatus(id, CREDENTIALS_REQUIRED,
+                    "Updated credentials required; data retained");
+            case CANCELLED -> repository.jobStatus(id, INTERRUPTED, "Interrupted; data retained");
+            case INSUFFICIENT_DATA -> {
+                // Do not call unfinished AOIs completed. Preserve the existing
+                // rule that an unsuccessful seed's batch is retained.
+                var job = get(id);
+                if (job.processedAois() == job.totalAois()
+                        && repository.next(id).isEmpty() && repository.findRunningAoi(id).isEmpty())
+                    finish(id);
+                else repository.jobStatus(id, INTERRUPTED,
+                        "Seed has insufficient data; unfinished AOIs and batch retained");
+            }
+            case COMPLETED -> throw new IllegalArgumentException("Completed work is not blocked.");
         }
     }
 
     private void run(UUID id, ScientificPipeline pipeline) {
-        List<Selection> group = List.of();
+        var storageStop = new AtomicReference<String>();
         try {
             var scientific = (InSAR4SMScientificPipeline) pipeline;
             while (true) {
-                synchronized (this) { if (stopAtBoundary(id, null)) return; }
+                synchronized (this) { if (stopAtBoundary(id, storageStop.get())) return; }
                 var job = get(id);
-                var storageStop = new AtomicReference<String>();
-                int workers = job.configuration().getParallelWorkers();
-                group = scheduling.nextGroup(id, jobTargetDate(job), workers,
-                        () -> stopBeforeNext(id, storageStop));
-                if (group.isEmpty()) {
-                    synchronized (this) {
-                        if (!stopAtBoundary(id, storageStop.get())) finish(id);
-                    }
-                    return;
-                }
                 final UUID session;
                 synchronized (this) { session = sessions.get(id); }
-                Map<Long, Selection> selected = new LinkedHashMap<>();
-                for (var selection : group) selected.put(selection.aoi().aoiId(), selection);
-                Selection next = null;
-                var preparedResult = new AtomicReference<WorkerResult>();
-                if (InSAR4SMBatchReadinessService.canPreparePredictively(group) && !stopBeforeNext(id, storageStop)) {
-                    next = scheduling.reservePredictive(id).orElse(null);
-                    if (next != null) {
-                        final Selection reserved = next;
-                        if (!predictive.start(id, group.get(0).batch().getBatchId(),
-                                reserved.batch().getBatchId(), stop -> {
-                                    var value = preparePredictive(id, job, scientific, reserved, session,
-                                            () -> stop.getAsBoolean() || stopBeforeNext(id, storageStop));
-                                    preparedResult.set(value);
-                                    if (value.execution().outcome() != PipelineOutcome.COMPLETED)
-                                        throw new IllegalStateException("Predictive preparation incomplete");
-                                    return new InSAR4SMPredictiveAcquisitionManager.PreparedBatch(
-                                            reserved.batch(), value.execution().inputs());
-                                })) {
-                            scheduling.recordPredictivePreparation(reserved, new BatchExecution(PipelineOutcome.FAILED, null));
-                            next = null;
+                BooleanSupplier stop = () -> stopBeforeNext(id, storageStop);
+
+                // Acquisition, historical extension and classification of ALL
+                // members must precede the very first processing dispatch.
+                var reservation = scheduling.reserveCurrentPreparation(id, jobTargetDate(job), stop);
+                if (reservation.isPresent()) {
+                    var preparation = prepareBatch(id, job, scientific, reservation.orElseThrow(),
+                            session, stop, storageStop);
+                    synchronized (this) {
+                        requireNoScientificContainers();
+                        if (stopAtBoundary(id, storageStop.get())) return;
+                        if (preparation.outcome() != PipelineOutcome.COMPLETED) {
+                            finishBlocked(id, preparation.outcome());
+                            return;
                         }
+                        if (!preparation.assignmentsComplete())
+                            throw new IllegalStateException("Batch classification is incomplete.");
                     }
                 }
-                InSAR4SMParallelExecutionManager.BatchOutcome<WorkerResult> results;
-                try {
-                    results = parallel.executeBatch(id, workers,
-                            group.stream().map(Selection::aoi).toList(),
-                            () -> !stopBeforeNext(id, storageStop), aoi -> {
-                                var selection = selected.get(aoi.aoiId());
-                                if (!selection.seed() && !selection.batch().tryAcquireAoi(aoi.aoiId()))
-                                    throw new IllegalStateException("AOI lease unavailable");
-                                return executeSelection(id, job, scientific, selection, session);
-                            });
-                } finally {
-                    if (stopBeforeNext(id, storageStop)) predictive.requestStop(id);
-                    drainPredictive(id, next, preparedResult);
-                }
-                boolean failed = false, credentials = false, interrupted = false;
-                try {
-                    for (var result : results.completed()) {
-                        var selection = selected.get(result.aoi().aoiId());
-                        var aoi = selection.aoi();
-                        var target = selection.batch().getTargetDate();
-                        var value = result.succeeded() ? result.result() : new WorkerResult(
-                                new BatchExecution(PipelineOutcome.FAILED, selection.inputs()), null);
-                        var execution = value.execution();
-                        var outcome = execution.outcome();
-                        if (value.storageStop() != null) storageStop.set(value.storageStop());
-                        if (outcome != PipelineOutcome.COMPLETED) {
-                            storagePauseReason().ifPresent(storageStop::set);
-                            if (cancelled(id) || storageStop.get() != null) outcome = PipelineOutcome.CANCELLED;
+
+                List<Selection> group = scheduling.reserveReadyGroup(id, stop);
+                if (!group.isEmpty()) {
+                    var result = processGroup(id, job, scientific, group, session, storageStop);
+                    synchronized (this) {
+                        requireNoScientificContainers();
+                        if (stopAtBoundary(id, storageStop.get())) return;
+                        // Give current batch failures priority. An interrupted
+                        // predictive batch remains available for re-preparation.
+                        if (result.outcomes().contains(PipelineOutcome.FAILED)) {
+                            finishBlocked(id, PipelineOutcome.FAILED); return;
                         }
-                        if (outcome == PipelineOutcome.COMPLETED && (!selection.batch().isProcessed(aoi.aoiId())
-                                || !selection.batch().isReady() || execution.inputs() == null))
-                            throw new IllegalStateException("Unconfirmed completion");
-                        var latest = repository.findAoi(id, aoi.aoiId()).orElseThrow();
-                        switch (outcome) {
-                            case CANCELLED -> {
-                                interrupted = true;
-                                if (!latest.status().isTerminal()) repository.stage(id, aoi.aoiId(), INTERRUPTED,
-                                        latest.stage(), target, "Interrupted; data retained");
-                            }
-                            case CREDENTIALS_REQUIRED -> {
-                                credentials = true;
-                                repository.stage(id, aoi.aoiId(), CREDENTIALS_REQUIRED, Stage.AUTHENTICATION,
-                                        target, "Updated credentials required");
-                            }
-                            default -> {
-                                if (scheduling.shouldDefer(selection, outcome))
-                                    repository.stage(id, aoi.aoiId(), QUEUED, Stage.QUEUED, target, "Deferred to a later batch");
-                                else {
-                                    var status = InSAR4SMExecutionStatus.valueOf(outcome.name());
-                                    repository.stage(id, aoi.aoiId(), status, Stage.FINISHED, target, status.name());
-                                }
-                                failed |= outcome == PipelineOutcome.FAILED;
-                            }
+                        if (result.outcomes().contains(PipelineOutcome.CREDENTIALS_REQUIRED)) {
+                            finishBlocked(id, PipelineOutcome.CREDENTIALS_REQUIRED); return;
                         }
-                        scheduling.recordOutcome(selection, new BatchExecution(outcome, execution.inputs()));
+                        if (result.outcomes().contains(PipelineOutcome.CANCELLED)) {
+                            finishBlocked(id, PipelineOutcome.CANCELLED); return;
+                        }
+                        if (result.successor() != null
+                                && result.successor().outcome() != PipelineOutcome.COMPLETED) {
+                            finishBlocked(id, result.successor().outcome()); return;
+                        }
+                        if (!result.allSubmitted())
+                            throw new IllegalStateException("Ready queue was not fully dispatched.");
                     }
-                    scheduling.releaseUnstartedSelections(results.notStarted().stream()
-                            .map(aoi -> selected.get(aoi.aoiId())).toList());
-                } finally {
-                    for (var selection : group) if (!selection.seed())
-                        selection.batch().releaseAoi(selection.aoi().aoiId());
+                } else {
+                    synchronized (this) { if (stopAtBoundary(id, storageStop.get())) return; }
                 }
-                group = List.of();
+
+                // Both processing and predictive tasks have drained. Only now
+                // may the scheduler clean the current batch and promote the next.
+                if (scheduling.advanceAfterProcessing(id)) continue;
+                synchronized (this) {
+                    if (stopAtBoundary(id, storageStop.get())) return;
+                    if (repository.next(id).isPresent() || repository.findRunningAoi(id).isPresent())
+                        throw new IllegalStateException("Unfinished AOIs require batch reconciliation.");
+                    finish(id);
+                    return;
+                }
+            }
+        } catch (RetainedBatchException exception) {
+            LOGGER.warn("Execution job {} retained batch {}: {}", id, exception.getBatchId(),
+                    exception.getOutcome());
+            try {
                 synchronized (this) {
                     requireNoScientificContainers();
-                    if (stopAtBoundary(id, storageStop.get())) return;
-                    if (failed) { failRetainedJob(id, "AOI failed; batch retained for retry"); return; }
-                    if (credentials) { repository.jobStatus(id, CREDENTIALS_REQUIRED, "Updated credentials required; data retained"); return; }
-                    if (interrupted) { repository.jobStatus(id, INTERRUPTED, "Interrupted; data retained"); return; }
+                    if (!stopAtBoundary(id, storageStop.get())) finishBlocked(id, exception.getOutcome());
                 }
-            }
+            } catch (RuntimeException failure) { interruptAfterDrain(id, storageStop.get(), failure); }
         } catch (Exception exception) {
-            for (var selection : group) {
-                if (!selection.seed()) selection.batch().releaseAoi(selection.aoi().aoiId());
-                var latest = repository.findAoi(id, selection.aoi().aoiId()).orElse(null);
-                if (latest != null && latest.status() == RUNNING)
-                    repository.stage(id, latest.aoiId(), INTERRUPTED, latest.stage(), latest.targetDate(), "Data retained");
-            }
-            LOGGER.warn("Execution job {} stopped: {}", id, exception.getClass().getSimpleName());
-            repository.jobStatus(id, INTERRUPTED, "Worker interrupted; data retained");
+            interruptAfterDrain(id, storageStop.get(), exception);
         } finally {
             synchronized (this) { if (id.equals(activeJob)) activeJob = null; }
+        }
+    }
+
+    /** Unexpected persistence or orchestration failure: preserve data and
+     * reconcile running rows only after Docker confirms that work has stopped.
+     */
+    private void interruptAfterDrain(UUID id, String storageStop, Exception exception) {
+        LOGGER.warn("Execution job {} stopped: {}", id, exception.getClass().getSimpleName());
+        synchronized (this) {
+            if (scientificContainersIdle() && !parallel.isActive(id)
+                    && predictive.reservedBatch(id).isEmpty()) {
+                Optional<InSAR4SMAOIExecution> running;
+                while ((running = repository.findRunningAoi(id)).isPresent()) {
+                    var aoi = running.orElseThrow();
+                    repository.stage(id, aoi.aoiId(), INTERRUPTED, aoi.stage(),
+                            aoi.targetDate(), "Data retained; checkpoint reconstruction required");
+                }
+                if (stopAtBoundary(id, storageStop)) return;
+            }
+            repository.jobStatus(id, INTERRUPTED, "Worker interrupted; data retained; resume to reconcile batch");
         }
     }
 
@@ -892,6 +1059,8 @@ public class InSAR4SMExecutionService {
         }
         try {
             if (id != null) {
+                parallel.stopDispatch(id);
+                predictive.requestStop(id);
                 ScientificPipeline pipeline = pipelineProvider.getIfAvailable();
                 if (pipeline != null) pipeline.cancel(id);
             }

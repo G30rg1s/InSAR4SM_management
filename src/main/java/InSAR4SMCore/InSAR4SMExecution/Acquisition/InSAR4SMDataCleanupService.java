@@ -66,7 +66,7 @@ public class InSAR4SMDataCleanupService {
             }
             if (batch.getProcessedAoiIds().isEmpty()
                     || !batch.getProcessedAoiIds().contains(batch.getInitialAoiId())
-                    || !batch.getProcessedAoiIds().containsAll(batch.getFullyCoveredAoiIds())) {
+                    || batch.hasPendingCoveredAois()) {
                 throw new IllegalStateException("Batch has no confirmed seed completion or has pending covered AOIs.");
             }
             assertContainersStopped();
@@ -92,8 +92,12 @@ public class InSAR4SMDataCleanupService {
         }
     }
 
-    /** Call only after the results transaction has returned successfully.
-     * The caller must serialize this operation with scheduling and retry.
+    /**
+     * Call only after the results transaction has returned successfully.
+     * The processing worker must retain its AOI lease until this method returns.
+     * Batch cleanup refuses to run while any lease is active. Therefore result
+     * cleanup can operate on the committed AOI's own output tree without
+     * holding the batch-wide monitor during filesystem and Docker operations.
      */
     public boolean cleanupCommittedResult(InSAR4SMDataBatch batch,
             InSAR4SMCore.InSAR4SMExecution.Processing.InSAR4SMProcessingResult result) {
@@ -101,69 +105,86 @@ public class InSAR4SMDataCleanupService {
         Objects.requireNonNull(result);
         synchronized (batch) {
             if (!result.isSuccessful() || result.getAoiId() == null
-                    || !batch.getProcessedAoiIds().contains(result.getAoiId())
+                    || !batch.isProcessed(result.getAoiId())
+                    || !batch.isReady()
                     || !batch.getTargetDate().equals(result.getTargetDate())
                     || !result.getAoiCode().matches("AOI-\\d+-\\d+")
-                    || !result.getExecutionId().matches("[A-Za-z0-9][A-Za-z0-9_-]{0,100}")
-                    || !result.getProcessingAttemptId().matches("[A-Za-z0-9][A-Za-z0-9_-]{0,100}")) {
+                    || !safeComponent(result.getExecutionId())
+                    || !safeComponent(result.getProcessingAttemptId())) {
                 throw new IllegalStateException("Result is not confirmed as processed.");
             }
-            String suffix = result.getAoiCode() + "/NISAR/" + result.getExecutionId()
-                    + "/" + result.getProcessingAttemptId();
-            String manifest = "processing/batches/" + batch.getBatchId() + "/"
-                    + suffix + "/processing-result.json";
-            if (!manifest.equals(result.getResultManifestPath())) {
-                throw new IllegalStateException("Result manifest does not belong to batch.");
-            }
-            Path root = storageRoot();
-            Path target = root.resolve("results").resolve(suffix);
-            validateTarget(root, target);
-            for (var file : result.getAllOutputFiles()) {
-                Path relative = Path.of(file.relativePath());
-                if (relative.isAbsolute() || !relative.equals(relative.normalize())
-                        || !root.resolve(relative).startsWith(target)) {
-                    throw new IllegalStateException("Output outside committed attempt.");
+            if (!batch.getActiveAoiIds().contains(result.getAoiId())) {
+                // Older serial callers did not hold an AOI lease. Preserve that
+                // path only if NO AOI is active, and keep the monitor until
+                // cleanup returns so a worker cannot acquire a lease midway.
+                if (batch.hasActiveAois()) {
+                    throw new IllegalStateException("Committed AOI lease is required during parallel cleanup.");
                 }
+                return cleanupOwnedResult(batch, result);
             }
-            // Only this AOI's batch-scoped processing workspaces establish
-            // ownership of previous attempts. Never scan/delete other jobs' results.
-            Path attemptsRoot = root.resolve("processing/batches")
-                    .resolve(batch.getBatchId().toString())
-                    .resolve(result.getAoiCode()).resolve("NISAR");
-            validateTarget(root, attemptsRoot);
-            LinkedHashSet<Path> owned = new LinkedHashSet<>();
-            owned.add(target);
-            if (Files.isDirectory(attemptsRoot, LinkOption.NOFOLLOW_LINKS)) {
-                try (Stream<Path> executions = Files.list(attemptsRoot)) {
-                    for (Path execution : executions.toList()) {
-                        String executionId = execution.getFileName().toString();
-                        if (!safeComponent(executionId)) continue;
-                        validateTarget(root, execution);
-                        try (Stream<Path> attempts = Files.list(execution)) {
-                            for (Path attempt : attempts.toList()) {
-                                String attemptId = attempt.getFileName().toString();
-                                if (!safeComponent(attemptId)) continue;
-                                validateTarget(root, attempt);
-                                owned.add(root.resolve("results").resolve(result.getAoiCode())
-                                        .resolve("NISAR").resolve(executionId).resolve(attemptId));
-                            }
+        }
+        // Current processing worker owns this lease through result persistence,
+        // cleanup and scheduler outcome recording. Other AOIs may progress.
+        return cleanupOwnedResult(batch, result);
+    }
+
+    private boolean cleanupOwnedResult(InSAR4SMDataBatch batch,
+            InSAR4SMCore.InSAR4SMExecution.Processing.InSAR4SMProcessingResult result) {
+        String suffix = result.getAoiCode() + "/NISAR/" + result.getExecutionId()
+                + "/" + result.getProcessingAttemptId();
+        String manifest = "processing/batches/" + batch.getBatchId() + "/"
+                + suffix + "/processing-result.json";
+        if (!manifest.equals(result.getResultManifestPath())) {
+            throw new IllegalStateException("Result manifest does not belong to batch.");
+        }
+        Path root = storageRoot();
+        Path target = root.resolve("results").resolve(suffix);
+        validateTarget(root, target);
+        for (var file : result.getAllOutputFiles()) {
+            Path relative = Path.of(file.relativePath());
+            if (relative.isAbsolute() || !relative.equals(relative.normalize())
+                    || !root.resolve(relative).startsWith(target)) {
+                throw new IllegalStateException("Output outside committed attempt.");
+            }
+        }
+        // Only this AOI's batch-scoped processing workspaces establish
+        // ownership of previous attempts. Never scan/delete other jobs' results.
+        Path attemptsRoot = root.resolve("processing/batches")
+                .resolve(batch.getBatchId().toString())
+                .resolve(result.getAoiCode()).resolve("NISAR");
+        validateTarget(root, attemptsRoot);
+        LinkedHashSet<Path> owned = new LinkedHashSet<>();
+        owned.add(target);
+        if (Files.isDirectory(attemptsRoot, LinkOption.NOFOLLOW_LINKS)) {
+            try (Stream<Path> executions = Files.list(attemptsRoot)) {
+                for (Path execution : executions.toList()) {
+                    String executionId = execution.getFileName().toString();
+                    if (!safeComponent(executionId)) continue;
+                    validateTarget(root, execution);
+                    try (Stream<Path> attempts = Files.list(execution)) {
+                        for (Path attempt : attempts.toList()) {
+                            String attemptId = attempt.getFileName().toString();
+                            if (!safeComponent(attemptId)) continue;
+                            validateTarget(root, attempt);
+                            owned.add(root.resolve("results").resolve(result.getAoiCode())
+                                    .resolve("NISAR").resolve(executionId).resolve(attemptId));
                         }
                     }
-                } catch (IOException exception) {
-                    throw new IllegalStateException("Could not locate owned processing attempts.", exception);
                 }
+            } catch (IOException exception) {
+                throw new IllegalStateException("Could not locate owned processing attempts.", exception);
             }
-            for (Path path : owned) {
-                validateTarget(root, path);
-                assertExecutionStopped(path.getParent().getFileName().toString());
-            }
-            boolean removed = false;
-            for (Path path : owned) {
-                assertExecutionStopped(path.getParent().getFileName().toString());
-                removed |= deleteTree(root, path);
-            }
-            return removed;
         }
+        for (Path path : owned) {
+            validateTarget(root, path);
+            assertExecutionStopped(path.getParent().getFileName().toString());
+        }
+        boolean removed = false;
+        for (Path path : owned) {
+            assertExecutionStopped(path.getParent().getFileName().toString());
+            removed |= deleteTree(root, path);
+        }
+        return removed;
     }
 
     private static boolean safeComponent(String value) {

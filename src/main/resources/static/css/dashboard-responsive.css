@@ -167,10 +167,6 @@
     #map {
         height: 420px;
     }
-
-    #active-jobs-list {
-        grid-template-columns: 1fr;
-    }
 }
 
 /* ================================================== */

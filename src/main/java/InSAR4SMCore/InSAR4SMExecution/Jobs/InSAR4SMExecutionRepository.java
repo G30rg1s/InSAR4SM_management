@@ -68,6 +68,14 @@ public class InSAR4SMExecutionRepository {
                 """);
 
         db.execute("""
+                ALTER TABLE execution_jobs
+                    ADD COLUMN IF NOT EXISTS minimum_nisar_coverage_percent
+                    double precision NOT NULL DEFAULT 90.0
+                    CHECK (minimum_nisar_coverage_percent > 0
+                        AND minimum_nisar_coverage_percent <= 100)
+                """);
+
+        db.execute("""
                 CREATE TABLE IF NOT EXISTS aoi_executions (
                     job_id uuid REFERENCES execution_jobs(id),
                     aoi_id bigint NOT NULL,
@@ -86,8 +94,18 @@ public class InSAR4SMExecutionRepository {
                 """);
 
         db.execute("""
+                ALTER TABLE aoi_executions
+                    ADD COLUMN IF NOT EXISTS batch_number integer
+                    CHECK (batch_number > 0)
+                """);
+
+        db.execute("""
                 CREATE INDEX IF NOT EXISTS idx_execution_queue
                 ON aoi_executions(job_id,status,seq)
+                """);
+        db.execute("""
+                CREATE INDEX IF NOT EXISTS idx_execution_aoi_batch
+                ON aoi_executions(job_id,batch_number,seq)
                 """);
 
         db.execute("""
@@ -196,6 +214,40 @@ public class InSAR4SMExecutionRepository {
                     FOREIGN KEY(job_id,seed_aoi_id)
                         REFERENCES aoi_executions(job_id,aoi_id)
                 )
+                """);
+        // Preserve existing batches and give each job stable, increasing batch numbers.
+        db.execute("""
+                ALTER TABLE execution_batches
+                    ADD COLUMN IF NOT EXISTS batch_number integer
+                    CHECK (batch_number > 0)
+                """);
+        db.execute("""
+                WITH numbered AS (
+                    SELECT b.batch_id,
+                        COALESCE((SELECT max(p.batch_number) FROM execution_batches p
+                                  WHERE p.job_id=b.job_id),0)
+                        + row_number() OVER (
+                            PARTITION BY b.job_id ORDER BY b.created_at,b.batch_id
+                        ) AS number
+                    FROM execution_batches b WHERE b.batch_number IS NULL
+                )
+                UPDATE execution_batches b SET batch_number=numbered.number
+                FROM numbered WHERE b.batch_id=numbered.batch_id
+                """);
+        db.execute("""
+                ALTER TABLE execution_batches
+                    ALTER COLUMN batch_number SET NOT NULL
+                """);
+        db.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_execution_batch_number
+                ON execution_batches(job_id,batch_number)
+                """);
+        // Distinguish an acquired batch from one whose complete membership was
+        // committed. This also distinguishes a screened batch with zero members.
+        db.execute("""
+                ALTER TABLE execution_batches
+                    ADD COLUMN IF NOT EXISTS assignments_complete boolean
+                    NOT NULL DEFAULT false
                 """);
         db.execute("""
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_execution_open_batch_seed
@@ -327,6 +379,7 @@ public class InSAR4SMExecutionRepository {
                     date_mode,
                     fixed_date,
                     minimum_dry,
+                    minimum_nisar_coverage_percent,
                     parallel_workers,
                     job_name,
                     image_id,
@@ -334,7 +387,7 @@ public class InSAR4SMExecutionRepository {
                     created_at,
                     updated_at
                 )
-                VALUES (?,?,?,?,?,?,?,?,?,'QUEUED',now(),now())
+                VALUES (?,?,?,?,?,?,?,?,?,?,'QUEUED',now(),now())
                 """,
                 id,
                 scope.name(),
@@ -342,6 +395,7 @@ public class InSAR4SMExecutionRepository {
                 c.getTargetDateMode().name(),
                 c.getTargetDate(),
                 c.getMinimumDryAcquisitions(),
+                c.getMinimumNisarCoveragePercent(),
                 c.getParallelWorkers(),
                 c.getJobName(),
                 image
@@ -473,6 +527,7 @@ public class InSAR4SMExecutionRepository {
                 )
         );
 
+        c.setMinimumNisarCoveragePercent(r.getDouble("minimum_nisar_coverage_percent"));
         c.setParallelWorkers(r.getInt("parallel_workers"));
         c.setJobName(r.getString("job_name"));
 
@@ -537,7 +592,8 @@ public class InSAR4SMExecutionRepository {
                 instant(r, "started_at"),
                 instant(r, "updated_at"),
                 instant(r, "completed_at"),
-                r.getString("message")
+                r.getString("message"),
+                r.getObject("batch_number", Integer.class)
         );
     }
 
@@ -1148,10 +1204,15 @@ public class InSAR4SMExecutionRepository {
         }
         int count = db.update("""
                 WITH retried AS (
-                    UPDATE aoi_executions
+                    UPDATE aoi_executions e
                     SET status='QUEUED', stage='QUEUED', started_at=NULL,
-                        completed_at=NULL, updated_at=now(), message='Retry requested'
-                    WHERE job_id=? AND status='FAILED'
+                        completed_at=NULL, updated_at=now(), message='Retry requested',
+                        batch_number=CASE WHEN EXISTS (
+                            SELECT 1 FROM execution_batches b
+                            WHERE b.job_id=e.job_id AND b.batch_number=e.batch_number
+                              AND b.status <> 'CLEANED'
+                        ) THEN e.batch_number ELSE NULL END
+                    WHERE e.job_id=? AND e.status='FAILED'
                     RETURNING job_id,aoi_id
                 )
                 INSERT INTO execution_stage_history(
@@ -1196,7 +1257,8 @@ public class InSAR4SMExecutionRepository {
 
     public record BatchRecord(UUID batchId, UUID jobId, long seedAoiId,
                               LocalDate targetDate, String footprintWkt,
-                              String status, Instant createdAt, Instant updatedAt) {}
+                              String status, Instant createdAt, Instant updatedAt,
+                              int batchNumber, boolean assignmentsComplete) {}
 
     private static final String PENDING_STATUSES =
             "('QUEUED','INTERRUPTED','CREDENTIALS_REQUIRED')";
@@ -1233,12 +1295,15 @@ public class InSAR4SMExecutionRepository {
         }
         int inserted = db.update("""
                 INSERT INTO execution_batches(batch_id,job_id,seed_aoi_id,
-                    target_date,footprint,status)
-                SELECT ?, e.job_id, e.aoi_id, ?, f.geom, 'CREATED'
+                    target_date,footprint,status,batch_number)
+                SELECT ?, e.job_id, e.aoi_id, ?, f.geom, 'CREATED',
+                    (SELECT COALESCE(max(b.batch_number),0)+1
+                     FROM execution_batches b WHERE b.job_id=e.job_id)
                 FROM aoi_executions e JOIN aois a ON a.id=e.aoi_id
                 CROSS JOIN (SELECT ST_GeomFromText(?,3035) geom) f
                 WHERE e.job_id=? AND e.aoi_id=?
                   AND e.status IN ('QUEUED','INTERRUPTED','CREDENTIALS_REQUIRED','RUNNING')
+                  AND e.batch_number IS NULL
                   AND ST_GeometryType(f.geom)='ST_Polygon'
                   AND NOT ST_IsEmpty(f.geom) AND ST_IsValid(f.geom)
                   AND ST_Covers(f.geom,a.geometry)
@@ -1259,7 +1324,8 @@ public class InSAR4SMExecutionRepository {
                 """, (r,row) -> new BatchRecord(r.getObject("batch_id",UUID.class),
                         r.getObject("job_id",UUID.class),r.getLong("seed_aoi_id"),
                         r.getObject("target_date",LocalDate.class),r.getString("footprint_wkt"),
-                        r.getString("status"),instant(r,"created_at"),instant(r,"updated_at")),
+                        r.getString("status"),instant(r,"created_at"),instant(r,"updated_at"),
+                        r.getInt("batch_number"), r.getBoolean("assignments_complete")),
                 jobId);
     }
 
@@ -1285,6 +1351,12 @@ public class InSAR4SMExecutionRepository {
                 WHERE b.job_id=? AND b.batch_id=? AND b.status IN ('READY','PROCESSING')
                   AND e.seq>? AND (e.target_date IS NULL OR e.target_date=b.target_date)
                   AND e.status IN %s
+                  AND (e.batch_number IS NULL OR e.batch_number=b.batch_number)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM execution_batches other
+                      WHERE other.job_id=e.job_id AND other.seed_aoi_id=e.aoi_id
+                        AND other.batch_id<>b.batch_id AND other.status <> 'CLEANED'
+                  )
                   AND ST_Intersects(a.geometry,b.footprint)
                 ORDER BY e.seq LIMIT ?
                 """.formatted(PENDING_STATUSES),this::aoi,jobId,batchId,after,limit);
@@ -1296,9 +1368,104 @@ public class InSAR4SMExecutionRepository {
                 JOIN aois a ON a.id=e.aoi_id
                 JOIN execution_batches b ON b.job_id=e.job_id
                 WHERE e.job_id=? AND b.batch_id=? AND e.status IN %s
+                  AND e.batch_number IS NULL
                   AND NOT ST_Intersects(a.geometry,b.footprint)
                 ORDER BY e.seq LIMIT 1
                 """.formatted(PENDING_STATUSES),this::aoi,jobId,batchId).stream().findFirst();
+    }
+
+    /**
+     * Publish all scientifically accepted members of a prepared batch in one
+     * transaction, before submitting any processing tasks. Bounding-box
+     * candidates alone must never be passed here.
+     */
+    @Transactional
+    public void assignBatchAois(UUID jobId, UUID batchId, Collection<Long> aoiIds) {
+        Objects.requireNonNull(jobId);
+        Objects.requireNonNull(batchId);
+        Objects.requireNonNull(aoiIds);
+        var ids = new TreeSet<Long>();
+        for (Long aoiId : aoiIds) {
+            if (aoiId == null || aoiId <= 0) {
+                throw new IllegalArgumentException("Invalid AOI ID.");
+            }
+            ids.add(aoiId);
+        }
+        // Serialize classification with batch creation for the same job.
+        if (db.query("SELECT id FROM execution_jobs WHERE id=? FOR UPDATE",
+                (r, row) -> r.getObject(1, UUID.class), jobId).isEmpty()) {
+            throw new IllegalArgumentException("Unknown execution job.");
+        }
+        if (db.query("""
+                SELECT batch_number FROM execution_batches
+                WHERE job_id=? AND batch_id=? AND status IN ('READY','PROCESSING')
+                  AND NOT assignments_complete
+                FOR UPDATE
+                """, (r, row) -> r.getInt(1), jobId, batchId).isEmpty()) {
+            throw new IllegalStateException("Batch is not ready or membership is already finalized.");
+        }
+        for (Long aoiId : ids) {
+            int updated = db.update("""
+                    UPDATE aoi_executions e
+                    SET batch_number=b.batch_number,
+                        target_date=COALESCE(e.target_date,b.target_date),
+                        updated_at=now()
+                    FROM execution_batches b
+                    WHERE b.job_id=? AND b.batch_id=?
+                      AND e.job_id=b.job_id AND e.aoi_id=?
+                      AND (e.target_date IS NULL OR e.target_date=b.target_date)
+                      AND (e.batch_number IS NULL OR e.batch_number=b.batch_number)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM execution_batches other
+                          WHERE other.job_id=e.job_id AND other.seed_aoi_id=e.aoi_id
+                            AND other.batch_id<>b.batch_id AND other.status <> 'CLEANED'
+                      )
+                      AND (e.status IN ('QUEUED','INTERRUPTED','CREDENTIALS_REQUIRED')
+                           OR (e.aoi_id=b.seed_aoi_id AND e.status='RUNNING'))
+                    """, jobId, batchId, aoiId);
+            if (updated != 1) {
+                throw new IllegalStateException("AOI cannot be assigned to this batch: " + aoiId);
+            }
+        }
+        // The flag and all member rows commit together, or all roll back.
+        int finalized = db.update("""
+                UPDATE execution_batches SET assignments_complete=true, updated_at=now()
+                WHERE job_id=? AND batch_id=? AND NOT assignments_complete
+                """, jobId, batchId);
+        if (finalized != 1) {
+            throw new IllegalStateException("Batch membership finalization failed.");
+        }
+        db.update("UPDATE execution_jobs SET updated_at=now() WHERE id=?", jobId);
+    }
+
+    /** Find a new seed after all ready-batch membership has been published.
+     * An intersecting AOI that failed the coverage/dry checks may be a new seed.
+     */
+    public Optional<InSAR4SMAOIExecution> nextUnassignedAoi(UUID jobId) {
+        return db.query("""
+                SELECT e.* FROM aoi_executions e
+                WHERE e.job_id=? AND e.status IN %s AND e.batch_number IS NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM execution_batches b
+                      WHERE b.job_id=e.job_id AND b.seed_aoi_id=e.aoi_id
+                        AND b.status <> 'CLEANED'
+                  )
+                ORDER BY e.seq LIMIT 1
+                """.formatted(PENDING_STATUSES), this::aoi, jobId).stream().findFirst();
+    }
+
+    /** Read previously assigned batch members; only pending members may run. */
+    public List<InSAR4SMAOIExecution> findBatchPendingAois(UUID jobId, UUID batchId,
+                                                          long after, int limit) {
+        validatePagination(after, limit);
+        return db.query("""
+                SELECT e.* FROM aoi_executions e JOIN execution_batches b
+                  ON b.job_id=e.job_id AND b.batch_number=e.batch_number
+                WHERE b.job_id=? AND b.batch_id=? AND b.status IN ('READY','PROCESSING')
+                  AND b.assignments_complete
+                  AND e.seq>? AND e.status IN %s
+                ORDER BY e.seq LIMIT ?
+                """.formatted(PENDING_STATUSES), this::aoi, jobId, batchId, after, limit);
     }
 
     public String createBatchFootprint(long seedAoiId, double expansionMeters) {

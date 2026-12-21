@@ -9,7 +9,7 @@
         <select id="logs-source"><option value="python" selected>Python InSAR4SM</option><option value="management">Java Management</option></select>
       </label>
       <label for="logs-limit">Recent lines
-        <select id="logs-limit"><option value="100">100</option><option value="200" selected>200</option><option value="500">500</option><option value="1000">1000</option></select>
+        <select id="logs-limit"><option value="100">100</option><option value="200" selected>200</option><option value="500">500</option><option value="1000">1000</option><option value="2000">2000</option></select>
       </label>
       <label for="logs-level">Level
         <select id="logs-level"><option value="all">All levels</option><option value="INFO">Info</option><option value="WARNING">Warning</option><option value="ERROR">Error</option><option value="DEBUG">Debug</option></select>
@@ -20,7 +20,9 @@
       <label><input id="logs-live" type="checkbox" checked> Auto-refresh (2 seconds)</label>
       <label><input id="logs-scroll" type="checkbox" checked> Auto-scroll</label>
       <button id="logs-download" class="secondary" type="button" disabled>Download loaded logs</button>
+      <button id="logs-clear" class="secondary" type="button" disabled aria-describedby="logs-clear-help">Clear All Logs</button>
     </div>
+    <p id="logs-clear-help" class="small muted">Clear All Logs clears both Python and Java diagnostic logs, including rotated backups, after confirmation. New log entries may appear immediately.</p>
     <p id="logs-status" class="small muted" role="status">Select this panel to load logs.</p>
     <pre id="logs-output" class="logs-output" tabindex="0" aria-label="Diagnostic log output">No logs loaded.</pre>
     <p id="logs-count" class="small muted"></p>

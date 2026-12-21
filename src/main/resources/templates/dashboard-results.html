@@ -22,18 +22,24 @@
   <article class="card">
     <h2>Browse processed AOIs</h2>
     <div class="toolbar">
+      <label>Job <select id="res-job"><option value="">All jobs</option></select></label>
       <label>Country <select id="res-country"><option value="">Select country</option></select></label>
       <div id="res-boundaries" class="toolbar"></div>
       <button id="res-browse" class="secondary" type="button">Find processed AOIs</button>
     </div>
+    <p class="small muted">Job-specific results are available for runs recorded with job-level history. All jobs includes historical aggregate results.</p>
     <p id="res-browse-message" role="status"></p>
     <div id="res-map" class="results-map" role="region" aria-label="Map of processed AOIs" hidden></div>
     <p id="res-map-message" class="small muted" role="status"></p>
     <div class="table-wrap"><table><thead><tr><th>AOI</th><th>First acquisition</th><th>Last acquisition</th><th>Daily results</th><th>History</th></tr></thead><tbody id="res-browse-body"></tbody></table></div>
     <div class="pagination"><button id="res-browse-prev" type="button" class="secondary" disabled>Previous</button><button id="res-browse-next" type="button" class="secondary" disabled>Next</button></div>
   </article>
-  <article class="card">
-    <h2>AOI acquisition history</h2>
+  <dialog id="res-history-dialog" class="results-history-dialog" aria-labelledby="res-history-title">
+    <div class="section-title">
+      <h2 id="res-history-title">AOI acquisition history</h2>
+      <button id="res-history-close" class="secondary" type="button">Close</button>
+    </div>
+    <p id="res-history-job" class="small muted"></p>
     <form id="res-form">
       <div class="toolbar">
         <label>AOI code
@@ -50,7 +56,7 @@
         <button id="res-reset" class="secondary" type="button">Reset</button>
       </div>
     </form>
-    <p class="small muted">Acquisition dates are actual UTC acquisition days, not the execution target date. The daily mean is aggregated across distinct contributing runs; retries do not contribute twice.</p>
+    <p class="small muted">Acquisition dates are actual UTC acquisition days, not the execution target date. All jobs shows daily means across distinct contributing runs. A selected job shows its own recorded daily means; retries do not contribute twice.</p>
     <p id="res-message" role="status">Enter an AOI code to view its acquisition history.</p>
     <div class="result-series">
       <h3>Daily mean — displayed page</h3>
@@ -72,5 +78,5 @@
       <span id="res-page">—</span>
       <button id="res-next" class="secondary" type="button" disabled>Next</button>
     </div>
-  </article>
+  </dialog>
 </section>

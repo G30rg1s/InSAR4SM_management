@@ -11,6 +11,8 @@ public class InSAR4SMExecutionConfiguration {
 
     public static final int DEFAULT_MINIMUM_DRY_ACQUISITIONS = 2;
 
+    public static final double DEFAULT_MINIMUM_NISAR_COVERAGE_PERCENT = 90.0;
+
     private static final ZoneId EXECUTION_TIME_ZONE =
             ZoneId.of("Europe/Athens");
 
@@ -34,6 +36,11 @@ public class InSAR4SMExecutionConfiguration {
     private int minimumDryAcquisitions =
             DEFAULT_MINIMUM_DRY_ACQUISITIONS;
 
+    // Percentage of usable NISAR pixels inside the AOI, excluding the margin.
+    private double minimumNisarCoveragePercent =
+            DEFAULT_MINIMUM_NISAR_COVERAGE_PERCENT;
+
+    // Total worker budget, including acquisition and processing.
     private int parallelWorkers = 1;
     private String jobName;
 
@@ -133,6 +140,23 @@ public class InSAR4SMExecutionConfiguration {
         this.minimumDryAcquisitions = minimumDryAcquisitions;
     }
 
+    public double getMinimumNisarCoveragePercent() {
+        return minimumNisarCoveragePercent;
+    }
+
+    public static boolean isValidMinimumNisarCoveragePercent(double percent) {
+        return Double.isFinite(percent) && percent > 0.0 && percent <= 100.0;
+    }
+
+    public void setMinimumNisarCoveragePercent(double minimumNisarCoveragePercent) {
+        if (!isValidMinimumNisarCoveragePercent(minimumNisarCoveragePercent)) {
+            throw new IllegalArgumentException(
+                    "Minimum NISAR AOI coverage must be a number in (0, 100]."
+            );
+        }
+        this.minimumNisarCoveragePercent = minimumNisarCoveragePercent;
+    }
+
     public int getParallelWorkers() {
         return parallelWorkers;
     }
@@ -185,6 +209,7 @@ public class InSAR4SMExecutionConfiguration {
                 minimumDryAcquisitions,
                 satelliteMission
         );
+        copy.setMinimumNisarCoveragePercent(minimumNisarCoveragePercent);
         copy.setParallelWorkers(parallelWorkers);
         copy.setJobName(jobName);
         return copy;

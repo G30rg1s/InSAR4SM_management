@@ -161,6 +161,20 @@ public class InSAR4SMResultRepository {
                     PRIMARY KEY (job_id, aoi_id, acquisition_date)
                 )
                 """);
+        // Preserve historical global aggregates; new contributions retain job provenance.
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS soil_moisture_daily_job (
+                    job_id UUID NOT NULL,
+                    aoi_id BIGINT NOT NULL CHECK (aoi_id > 0),
+                    aoi_code TEXT NOT NULL,
+                    acquisition_date DATE NOT NULL,
+                    sm_mean DOUBLE PRECISION NOT NULL,
+                    observation_count BIGINT NOT NULL CHECK (observation_count > 0),
+                    measurement_unit TEXT NOT NULL,
+                    PRIMARY KEY (job_id, aoi_id, acquisition_date)
+                )
+                """);
+
         initializeStatisticsColumns();
 
         initializeIndexes();
@@ -199,6 +213,12 @@ public class InSAR4SMResultRepository {
                           AND d.aoi_code = EXCLUDED.aoi_code
                         """, c.aoiId(), c.aoiCode(), c.acquisitionDate(), c.mean(), c.measurementUnit());
                 if (updated != 1) throw new IllegalStateException("Conflicting aggregate unit or AOI code.");
+                jdbc.update("""
+                        INSERT INTO soil_moisture_daily_job
+                            (job_id,aoi_id,aoi_code,acquisition_date,sm_mean,observation_count,measurement_unit)
+                        VALUES (?,?,?,?,?,1,?)
+                        """, c.jobId(), c.aoiId(), c.aoiCode(), c.acquisitionDate(),
+                        c.mean(), c.measurementUnit());
                 inserted++;
             }
             return inserted;
@@ -207,12 +227,19 @@ public class InSAR4SMResultRepository {
 
     public List<InSAR4SMResult.DailyAggregate> findDailyAggregates(
             long aoiId, LocalDate from, LocalDate to, int limit, int offset) {
+        return findDailyAggregates(null, aoiId, from, to, limit, offset);
+    }
+
+    public List<InSAR4SMResult.DailyAggregate> findDailyAggregates(
+            UUID jobId, long aoiId, LocalDate from, LocalDate to, int limit, int offset) {
         if (aoiId <= 0 || (from != null && to != null && from.isAfter(to))) {
             throw new IllegalArgumentException("Invalid AOI or date range.");
         }
-        StringBuilder sql = new StringBuilder("SELECT * FROM soil_moisture_daily WHERE aoi_id=?");
+        StringBuilder sql = new StringBuilder("SELECT * FROM " +
+                (jobId == null ? "soil_moisture_daily" : "soil_moisture_daily_job") + " WHERE aoi_id=?");
         List<Object> args = new ArrayList<>();
         args.add(aoiId);
+        if (jobId != null) { sql.append(" AND job_id=?"); args.add(jobId); }
         if (from != null) { sql.append(" AND acquisition_date>=?"); args.add(from); }
         if (to != null) { sql.append(" AND acquisition_date<=?"); args.add(to); }
         sql.append(" ORDER BY acquisition_date DESC LIMIT ? OFFSET ?");
@@ -229,14 +256,19 @@ public class InSAR4SMResultRepository {
 
     public List<DailyAoi> findDailyAois(List<Long> ids, LocalDate from, LocalDate to,
                                         int limit, int offset) {
+        return findDailyAois(null, ids, from, to, limit, offset);
+    }
+
+    public List<DailyAoi> findDailyAois(UUID jobId, List<Long> ids, LocalDate from, LocalDate to,
+                                        int limit, int offset) {
         if (ids.isEmpty()) return List.of();
 
         StringBuilder sql = new StringBuilder("""
                 SELECT aoi_id, aoi_code, MIN(acquisition_date) AS first_day,
                        MAX(acquisition_date) AS last_day, COUNT(*) AS daily_count
-                FROM soil_moisture_daily
+                FROM %s
                 WHERE aoi_id = ANY(CAST(? AS bigint[]))
-                """);
+                """.formatted(jobId == null ? "soil_moisture_daily" : "soil_moisture_daily_job"));
         List<Object> args = new ArrayList<>();
         StringJoiner selected = new StringJoiner(",", "{", "}");
         for (Long id : ids) {
@@ -244,6 +276,7 @@ public class InSAR4SMResultRepository {
             selected.add(id.toString());
         }
         args.add(selected.toString());
+        if (jobId != null) { sql.append(" AND job_id=?"); args.add(jobId); }
         if (from != null) {
             sql.append(" AND acquisition_date >= ?");
             args.add(from);

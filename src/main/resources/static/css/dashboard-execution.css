@@ -57,3 +57,12 @@
 #execution #exec-job-meter { max-width: 100%; }
 
 #execution #exec-run-again:disabled { background: #e7edf2; color: #536777; border-color: #bfcdd7; opacity: 1; }
+
+/* Five-column AOI execution table (AOI, Batch, Status, Stage, Target date). */
+#execution .table-wrap { min-width: 0; max-width: 100%; overflow-x: auto; }
+#execution table:has(> #exec-aois) { width: 100%; min-width: 580px; }
+#execution table:has(> #exec-aois) th:nth-child(2),
+#execution #exec-aois td:nth-child(2) { width: 72px; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#execution #exec-aois td:nth-child(3),
+#execution #exec-aois td:nth-child(4) { white-space: normal; overflow-wrap: anywhere; }
+#execution #exec-aois td:nth-child(5) { white-space: nowrap; }

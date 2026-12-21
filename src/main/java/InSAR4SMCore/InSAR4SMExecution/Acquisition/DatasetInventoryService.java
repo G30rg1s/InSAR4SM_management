@@ -8,6 +8,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -21,6 +22,8 @@ import java.nio.file.Path;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -957,6 +960,20 @@ public class DatasetInventoryService {
 
             Path realRoot =
                     sharedDataDirectory.toRealPath();
+            // The cleanup service uses the same canonical storage root and
+            // refuses symbolic directories. A lexical batch path must never
+            // resolve to another batch through a symbolic link.
+            if (!Files.isDirectory(sharedDataDirectory, LinkOption.NOFOLLOW_LINKS)
+                    || !realRoot.equals(sharedDataDirectory)) {
+                throw new IllegalStateException("Shared storage root is not a real directory.");
+            }
+            Path component = sharedDataDirectory;
+            for (Path part : sharedDataDirectory.relativize(resolvedPath)) {
+                component = component.resolve(part);
+                if (Files.isSymbolicLink(component)) {
+                    throw new IllegalArgumentException("Symbolic dataset links are forbidden.");
+                }
+            }
 
             Path existingPath = resolvedPath;
 
@@ -1059,6 +1076,16 @@ public class DatasetInventoryService {
                 normalized, sizeBytes, sha256);
     }
 
+    // Match the exact SAR workspace grammar used by DataCleanupService.
+    private static final String AOI_DIRECTORY_PATTERN = "AOI-[0-9]+-[0-9]+";
+    private static final String NISAR_WORKSPACE_PREFIX_PATTERN =
+            "[0-9]{8}T[0-9]{6}_[0-9]{8}T[0-9]{6}_m[0-9]+_n[0-9]+_batch_";
+
+    private static String nisarWorkspacePattern(UUID batchId) {
+        return NISAR_WORKSPACE_PREFIX_PATTERN
+                + Objects.requireNonNull(batchId, "Batch ID is required.");
+    }
+
     public boolean isBatchArtifactPath(
             UUID batchId, DatasetType type, String relativePath) {
 
@@ -1066,6 +1093,8 @@ public class DatasetInventoryService {
         Objects.requireNonNull(type, "Dataset type is required.");
         Path path = resolveDatasetPath(relativePath);
         Path relative = sharedDataDirectory.relativize(path);
+        String canonical = relative.toString().replace('\\', '/');
+        if (!canonical.equals(relativePath)) return false;
         String id = batchId.toString();
 
         return switch (type) {
@@ -1077,23 +1106,27 @@ public class DatasetInventoryService {
                     && relative.getNameCount() > 3)
                     || (relative.getNameCount() == 5
                     && "sar".equals(relative.getName(0).toString())
+                    && relative.getName(1).toString().matches(AOI_DIRECTORY_PATTERN)
                     && "NISAR".equals(relative.getName(2).toString())
-                    && relative.getName(3).toString().endsWith("_batch_" + id));
+                    && relative.getName(3).toString().matches(nisarWorkspacePattern(batchId)));
             default -> false;
         };
     }
 
+    // Only canonical paths in the exact batch namespace are eligible for
+    // batch inventory changes; never match a UUID embedded elsewhere.
     private static final String BATCH_DATASET_CONDITION = """
             (
-                (dataset_type = 'DEM' AND relative_path LIKE ?)
-                OR (dataset_type = 'ERA5_LAND' AND relative_path LIKE ?)
-                OR (dataset_type = 'NISAR' AND relative_path LIKE ?)
-                OR (dataset_type = 'NISAR'
-                    AND split_part(relative_path, '/', 1) = 'sar'
-                    AND split_part(relative_path, '/', 3) = 'NISAR'
-                    AND right(split_part(relative_path, '/', 4), 43) = ?
-                    AND split_part(relative_path, '/', 5) <> ''
-                    AND split_part(relative_path, '/', 6) = '')
+                position('//' in relative_path) = 0
+                AND position(chr(92) in relative_path) = 0
+                AND right(relative_path, 1) <> '/'
+                AND relative_path !~ '(^|/)[.][.]?(/|$)'
+                AND (
+                    (dataset_type = 'DEM' AND relative_path LIKE ?)
+                    OR (dataset_type = 'ERA5_LAND' AND relative_path LIKE ?)
+                    OR (dataset_type = 'NISAR' AND relative_path LIKE ?)
+                    OR (dataset_type = 'NISAR' AND relative_path ~ ?)
+                )
             )
             """;
 
@@ -1103,7 +1136,8 @@ public class DatasetInventoryService {
                 "dem/batches/" + id + "/%",
                 "era5/batches/" + id + "/%",
                 "sar/batches/" + id + "/%",
-                "_batch_" + id
+                "^sar/" + AOI_DIRECTORY_PATTERN + "/NISAR/"
+                        + nisarWorkspacePattern(batchId) + "/[^/]+$"
         };
     }
 
@@ -1148,17 +1182,46 @@ public class DatasetInventoryService {
                 paths);
     }
 
+    /**
+     * Mark only records whose own paths have been verified absent. The
+     * scheduler/management service must already have excluded active work for
+     * this batch. Row locks keep existing inventory records stable during
+     * verification; exact IDs prevent a concurrent unverified registration
+     * from being swept into a broad UPDATE.
+     */
+    @Transactional
     public int markBatchMissing(UUID batchId) {
-        for (DatasetRecord dataset : findBatchDatasets(batchId)) {
+        List<DatasetRecord> records = jdbcTemplate.query(
+                "SELECT * FROM dataset_inventory WHERE " + BATCH_DATASET_CONDITION
+                        + " ORDER BY id FOR UPDATE",
+                DATASET_ROW_MAPPER, batchPathParameters(batchId));
+        List<UUID> verifiedIds = new ArrayList<>();
+        for (DatasetRecord dataset : records) {
+            if (!isBatchArtifactPath(batchId, dataset.datasetType(), dataset.relativePath())) {
+                throw new IllegalStateException("Inventory path does not belong to the batch.");
+            }
             Path path = resolveDatasetPath(dataset.relativePath());
             if (!Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) {
                 throw new IllegalStateException("Batch artifact has not been confirmed deleted.");
             }
+            if (dataset.status() != DatasetStatus.MISSING) verifiedIds.add(dataset.id());
         }
-        return jdbcTemplate.update(
-                "UPDATE dataset_inventory SET status = 'MISSING', updated_at = CURRENT_TIMESTAMP "
-                        + "WHERE status <> 'MISSING' AND " + BATCH_DATASET_CONDITION,
-                batchPathParameters(batchId));
+
+        int marked = 0;
+        // Update verified IDs only, in small batches to bound SQL parameters.
+        for (int offset = 0; offset < verifiedIds.size(); offset += 500) {
+            var ids = verifiedIds.subList(offset, Math.min(offset + 500, verifiedIds.size()));
+            String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
+            int updated = jdbcTemplate.update(
+                    "UPDATE dataset_inventory SET status = 'MISSING', updated_at = CURRENT_TIMESTAMP "
+                            + "WHERE status <> 'MISSING' AND id IN (" + placeholders + ")",
+                    ids.toArray());
+            if (updated != ids.size()) {
+                throw new IllegalStateException("Batch inventory changed during deletion verification.");
+            }
+            marked = Math.addExact(marked, updated);
+        }
+        return marked;
     }
 
     public static String normalizeChecksum(String checksum) {

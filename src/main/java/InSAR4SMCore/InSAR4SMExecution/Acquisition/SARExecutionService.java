@@ -11,6 +11,8 @@ import InSAR4SMCore.InSAR4SMExecution.Communication
 import InSAR4SMCore.InSAR4SMExecution.Communication
         .InSAR4SMContainerService;
 import InSAR4SMCore.InSAR4SMExecution.Configuration
+        .InSAR4SMExecutionConfiguration;
+import InSAR4SMCore.InSAR4SMExecution.Configuration
         .InSAR4SMExecutionConfiguration.SatelliteMission;
 
 import org.slf4j.Logger;
@@ -589,9 +591,23 @@ public class SARExecutionService {
             int minimumTotalAcquisitions, List<String> chipFiles,
             String pinnedImageId, Consumer<String> logConsumer) {
 
+        return assessBatchCoverage(executionId, batchId, aoiCode, start, end,
+                marginMeters, minimumTotalAcquisitions,
+                InSAR4SMExecutionConfiguration.DEFAULT_MINIMUM_NISAR_COVERAGE_PERCENT,
+                chipFiles, pinnedImageId, logConsumer);
+    }
+
+    public InSAR4SMContainerResult assessBatchCoverage(
+            String executionId, UUID batchId, String aoiCode,
+            Instant start, Instant end, int marginMeters,
+            int minimumTotalAcquisitions, double minimumNisarCoveragePercent,
+            List<String> chipFiles, String pinnedImageId,
+            Consumer<String> logConsumer) {
+
         List<String> arguments = batchArguments("nisar-batch-coverage",
                 batchId, aoiCode, start, end, marginMeters,
                 minimumTotalAcquisitions);
+        appendMinimumCoverage(arguments, minimumNisarCoveragePercent);
         appendChipFiles(arguments, batchId, chipFiles);
         return containerService.execute(executionId, arguments,
                 pinnedImageId, Objects.requireNonNull(logConsumer));
@@ -604,9 +620,23 @@ public class SARExecutionService {
             String demFile, String pinnedImageId,
             Consumer<String> logConsumer) {
 
+        return executeFromBatch(executionId, batchId, aoiCode, start, end,
+                marginMeters, minimumTotalAcquisitions,
+                InSAR4SMExecutionConfiguration.DEFAULT_MINIMUM_NISAR_COVERAGE_PERCENT,
+                chipFiles, demFile, pinnedImageId, logConsumer);
+    }
+
+    public InSAR4SMContainerResult executeFromBatch(
+            String executionId, UUID batchId, String aoiCode,
+            Instant start, Instant end, int marginMeters,
+            int minimumTotalAcquisitions, double minimumNisarCoveragePercent,
+            List<String> chipFiles, String demFile, String pinnedImageId,
+            Consumer<String> logConsumer) {
+
         List<String> arguments = batchArguments("nisar-batch-local",
                 batchId, aoiCode, start, end, marginMeters,
                 minimumTotalAcquisitions);
+        appendMinimumCoverage(arguments, minimumNisarCoveragePercent);
         appendChipFiles(arguments, batchId, chipFiles);
         arguments.addAll(List.of("--dem-file", validateSharedFile(demFile, ".tif")));
         return containerService.execute(executionId, arguments,
@@ -656,6 +686,18 @@ public class SARExecutionService {
                 "--end", PYTHON_DATE_FORMAT.format(end),
                 "--margin-m", Integer.toString(marginMeters),
                 "--min-acquisitions", Integer.toString(minimumTotalAcquisitions)));
+    }
+
+    /** The same AOI threshold must be used for coverage screening and local stacks. */
+    private void appendMinimumCoverage(List<String> arguments,
+                                       double minimumNisarCoveragePercent) {
+        if (!InSAR4SMExecutionConfiguration.isValidMinimumNisarCoveragePercent(
+                minimumNisarCoveragePercent)) {
+            throw new IllegalArgumentException(
+                    "Minimum NISAR AOI coverage must be a number in (0, 100].");
+        }
+        arguments.addAll(List.of("--min-coverage-percent",
+                Double.toString(minimumNisarCoveragePercent)));
     }
 
     private void appendChipFiles(List<String> arguments, UUID batchId,

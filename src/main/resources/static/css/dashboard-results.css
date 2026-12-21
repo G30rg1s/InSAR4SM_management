@@ -15,3 +15,35 @@
     #results .section-title { flex-wrap: wrap; }
     #results .results-map { height: 300px; }
 }
+
+/* Job filter and independent AOI history dialog. */
+#results #res-job { max-width: 100%; text-overflow: ellipsis; }
+#results .results-map .leaflet-interactive:focus-visible { outline: 2px solid #17677b; }
+#results .results-history-dialog {
+    box-sizing: border-box;
+    width: min(1000px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
+    margin: auto;
+    padding: 22px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border: 1px solid var(--line, #cbd5df);
+    border-radius: 12px;
+    background: #fff;
+    color: var(--ink, #172b3b);
+    box-shadow: 0 20px 70px #152b4040;
+}
+#results .results-history-dialog:not([open]) { display: none; }
+#results .results-history-dialog::backdrop { background: #14283b88; }
+#results .results-history-dialog .section-title { gap: 12px; }
+#results .results-history-dialog h2 { margin: 0; }
+#results .results-history-dialog .toolbar input { box-sizing: border-box; width: 100%; min-width: 0; }
+#results #res-history-job { overflow-wrap: anywhere; }
+#results .results-history-dialog .table-wrap { max-width: 100%; overflow-x: auto; }
+#results .results-history-dialog .result-series { overflow-x: auto; }
+#results .results-history-dialog .result-series canvas { min-width: 600px; }
+@media (max-width: 720px) {
+    #results .results-history-dialog { width: calc(100vw - 16px); padding: 14px; }
+    #results .results-history-dialog .toolbar > button { flex: 1 1 auto; }
+}

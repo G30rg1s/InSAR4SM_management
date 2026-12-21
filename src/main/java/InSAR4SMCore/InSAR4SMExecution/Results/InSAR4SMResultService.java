@@ -724,6 +724,11 @@ public class InSAR4SMResultService {
 
     public DailyAoiPage findDailyAois(String countryCode, Long boundaryId, LocalDate from,
                                       LocalDate to, int limit, int offset) throws Exception {
+        return findDailyAois(null, countryCode, boundaryId, from, to, limit, offset);
+    }
+
+    public DailyAoiPage findDailyAois(UUID jobId, String countryCode, Long boundaryId,
+                                      LocalDate from, LocalDate to, int limit, int offset) throws Exception {
         String country = normalizeCode(countryCode);
         if (country == null) throw new IllegalArgumentException("Select a country.");
         validateCode(country, 2);
@@ -751,14 +756,19 @@ public class InSAR4SMResultService {
             candidates = store.idsInAdministrativeBoundary(boundaryId);
         }
 
-        List<DailyAoi> rows = repository.findDailyAois(candidates, from, to, limit, offset);
+        List<DailyAoi> rows = repository.findDailyAois(jobId, candidates, from, to, limit, offset);
         return new DailyAoiPage(rows.subList(0, Math.min(limit, rows.size())),
                 limit, offset, rows.size() > limit);
     }
 
     public List<InSAR4SMResult.DailyAggregate> findDailyAggregates(
             long aoiId, LocalDate from, LocalDate to, int limit, int offset) {
-        return repository.findDailyAggregates(aoiId, from, to, limit, offset);
+        return findDailyAggregates(null, aoiId, from, to, limit, offset);
+    }
+
+    public List<InSAR4SMResult.DailyAggregate> findDailyAggregates(
+            UUID jobId, long aoiId, LocalDate from, LocalDate to, int limit, int offset) {
+        return repository.findDailyAggregates(jobId, aoiId, from, to, limit, offset);
     }
 
     public long countDailyAggregates() { return repository.countDailyAggregates(); }

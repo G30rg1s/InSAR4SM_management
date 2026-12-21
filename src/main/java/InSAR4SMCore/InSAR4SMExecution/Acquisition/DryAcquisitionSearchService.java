@@ -39,7 +39,6 @@ public class DryAcquisitionSearchService {
                     DryAcquisitionSearchService.class
             );
 
-    private static final int SEARCH_STEP_DAYS = 90;
     private static final int MAX_HISTORY_DAYS = 360;
 
     private final InSAR4SMContainerService containerService;
@@ -359,14 +358,11 @@ public class DryAcquisitionSearchService {
         List<TrackAssessment> latestTracks =
                 List.of();
 
-        Set<String> discoveredTrackIds =
-                new HashSet<>();
-
         LocalDate historyFloor = targetDate.minusDays(MAX_HISTORY_DAYS);
         if (earliestAvailableDate.isAfter(historyFloor)) {
             historyFloor = earliestAvailableDate;
         }
-        LocalDate currentStartDate = targetDate.minusDays(SEARCH_STEP_DAYS);
+        LocalDate currentStartDate = initialStartDate;
         if (currentStartDate.isBefore(historyFloor)) {
             currentStartDate = historyFloor;
         }
@@ -444,24 +440,19 @@ public class DryAcquisitionSearchService {
                         "Python search assessment is required."
                 );
 
-                latestTracks = assessment.tracks();
+                List<TrackAssessment> currentTracks = assessment.tracks();
 
                 validateTrackDates(
-                        latestTracks,
+                        currentTracks,
                         currentWindow
                 );
 
-                for (TrackAssessment track : latestTracks) {
-
-                    discoveredTrackIds.add(
-                            track.trackId()
-                    );
-                }
-
-                validateTrackContinuity(
-                        latestTracks,
-                        discoveredTrackIds
-                );
+                // Coverage is measured over the common valid footprint of all
+                // acquisitions in the current window. An expanded window can
+                // make a previously seen track ineligible. Keep its old attempt
+                // in history, but never use stale descriptors for processing.
+                logTracksNoLongerEligible(aoiCode, latestTracks, currentTracks);
+                latestTracks = currentTracks;
 
                 Instant attemptCompletedAt =
                         Instant.now();
@@ -519,16 +510,10 @@ public class DryAcquisitionSearchService {
                     break;
                 }
 
-                LocalDate nextStartDate =
-                        currentWindow.startDate()
-                                .minusDays(SEARCH_STEP_DAYS);
-
-                if (nextStartDate
-                        .isBefore(historyFloor)) {
-
-                    nextStartDate =
-                            historyFloor;
-                }
+                long remainingDays = java.time.temporal.ChronoUnit.DAYS.between(
+                        historyFloor, currentWindow.startDate());
+                LocalDate nextStartDate = currentWindow.startDate()
+                        .minusDays(Math.min((long) extensionDays, remainingDays));
 
                 LOGGER.info(
                         "Extending historical search for AOI {} "
@@ -819,27 +804,24 @@ public class DryAcquisitionSearchService {
         }
     }
 
-    private void validateTrackContinuity(
-            List<TrackAssessment> tracks,
-            Set<String> discoveredTrackIds) {
+    private void logTracksNoLongerEligible(
+            String aoiCode,
+            List<TrackAssessment> previousTracks,
+            List<TrackAssessment> currentTracks) {
 
-        Set<String> currentTrackIds =
-                new HashSet<>();
-
-        for (TrackAssessment track : tracks) {
-
-            currentTrackIds.add(
-                    track.trackId()
-            );
+        Set<String> removed = new java.util.TreeSet<>();
+        for (TrackAssessment track : previousTracks) {
+            removed.add(track.trackId());
+        }
+        for (TrackAssessment track : currentTracks) {
+            removed.remove(track.trackId());
         }
 
-        if (!currentTrackIds.containsAll(
-                discoveredTrackIds)) {
-
-            throw new IllegalStateException(
-                    "Previously discovered SAR tracks "
-                            + "are missing from the expanded assessment."
-            );
+        if (!removed.isEmpty()) {
+            LOGGER.info(
+                    "SAR tracks no longer eligible in the expanded search for AOI {}: {}. "
+                            + "Continuing with current coverage-qualified tracks only.",
+                    aoiCode, removed);
         }
     }
 

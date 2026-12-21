@@ -16,11 +16,11 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Read-only, bounded access to application-owned diagnostic files. */
+/** Bounded access to application-owned diagnostic files. */
 @Service
 public class InSAR4SMLogService {
-    private static final int MAX_LINES = 1000;
-    private static final int MAX_BYTES = 512 * 1024;
+    private static final int MAX_LINES = 2000;
+    private static final int MAX_BYTES = 2 * 1024 * 1024;
     private final Path dataRoot;
 
     public enum Source {
@@ -40,7 +40,7 @@ public class InSAR4SMLogService {
     }
 
     /** Read only complete lines from the current file, oldest first. */
-    public LogTail tail(Source source, int requestedLines) throws IOException {
+    public synchronized LogTail tail(Source source, int requestedLines) throws IOException {
         if (source == null || requestedLines < 1 || requestedLines > MAX_LINES) {
             throw new IllegalArgumentException("Invalid log source or line limit.");
         }
@@ -92,6 +92,51 @@ public class InSAR4SMLogService {
         } catch (NoSuchFileException missingOrRotated) {
             return empty(source);
         }
+    }
+
+    public record ClearResult(int clearedFiles, Instant clearedAt) { }
+
+    /** Clear only the configured diagnostic files and their known rotated backups.
+     * Truncate rather than unlink active files so open appenders can continue writing.
+     */
+    public synchronized ClearResult clearAll() throws IOException {
+        List<Path> targets = new ArrayList<>();
+        Path root = dataRoot.toRealPath();
+        for (Source source : Source.values()) {
+            Path file = dataRoot.resolve(source.relativePath).normalize();
+            Path parent;
+            try {
+                parent = file.getParent().toRealPath();
+            } catch (NoSuchFileException missing) {
+                continue;
+            }
+            if (!parent.startsWith(root)) {
+                throw new IOException("Invalid diagnostic log location.");
+            }
+            for (int i = 0; i <= 3; i++) {
+                Path target = parent.resolve(file.getFileName().toString()
+                        + (i == 0 ? "" : "." + i));
+                if (Files.isSymbolicLink(target)) {
+                    throw new IOException("Invalid diagnostic log location.");
+                }
+                if (Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) continue;
+                if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IOException("Invalid diagnostic log file.");
+                }
+                targets.add(target);
+            }
+        }
+        int cleared = 0;
+        for (Path target : targets) {
+            try (SeekableByteChannel channel = Files.newByteChannel(target,
+                    StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+                channel.truncate(0);
+                cleared++;
+            } catch (NoSuchFileException missingOrRotated) {
+                // A concurrent rotation may have removed the file.
+            }
+        }
+        return new ClearResult(cleared, Instant.now());
     }
 
     private LogTail empty(Source source) {

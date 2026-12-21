@@ -36,8 +36,13 @@ public class InSAR4SMJobManagementController {
 
     @GetMapping
     public ResponseEntity<?> list(
-            @RequestParam(defaultValue = "25") int limit) {
-        return response(service.list(limit), HttpStatus.OK);
+            @RequestParam(defaultValue = "25") int limit,
+            @RequestParam(name = "search", required = false) String search) {
+        return response(service.list(limit, search), HttpStatus.OK);
+    }
+
+    public ResponseEntity<?> list(int limit) {
+        return list(limit, null);
     }
 
     @GetMapping("/{id}")

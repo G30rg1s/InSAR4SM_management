@@ -38,3 +38,32 @@
 @media (max-width: 720px) {
     #management .management-actions > button { flex: 1 1 100%; }
 }
+
+/* Job search and modal deletion preview. */
+#management #mgmt-search { flex: 1 1 260px; min-width: 0; max-width: 100%; }
+#management #mgmt-preview:not([open]) { display: none; }
+#management #mgmt-preview[open] {
+    box-sizing: border-box;
+    width: min(960px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
+    margin: auto;
+    padding: 22px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border: 1px solid var(--line, #cbd5df);
+    border-radius: 14px;
+    background: #fff;
+    color: var(--ink, #172b3b);
+    box-shadow: 0 20px 70px #152b4040;
+}
+#management #mgmt-preview::backdrop { background: #14283b88; }
+#management #mgmt-preview .section-title { flex-wrap: wrap; gap: 12px; }
+#management #mgmt-preview .table-wrap { max-width: 100%; overflow-x: auto; }
+#management #mgmt-preview :is(button, input):focus-visible,
+#management #mgmt-search:focus-visible { outline: 3px solid #1676b7; outline-offset: 3px; }
+@media (max-width: 720px) {
+    #management label[for="mgmt-search"], #management #mgmt-search { flex-basis: 100%; }
+    #management #mgmt-search-button, #management #mgmt-search-clear { flex: 1 1 auto; }
+    #management #mgmt-preview[open] { width: calc(100vw - 16px); padding: 14px; }
+}
